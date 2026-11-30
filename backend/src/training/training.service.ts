@@ -146,11 +146,21 @@ export class TrainingService {
     playerType: 'user' | 'guest',
   ): TrainingSummary {
     const session = this.findOwnedSession(sessionId, playerId, playerType);
+    const wrongAnswers = session.attempts - session.score;
+    let accuracyPercent: number;
+
+    if (session.attempts === 0) {
+      accuracyPercent = 0;
+    } else {
+      accuracyPercent = Math.round((session.score / session.attempts) * 100);
+    }
 
     return {
       sessionId: session.id,
       score: session.score,
       attempts: session.attempts,
+      wrongAnswers,
+      accuracyPercent,
       startedAt: session.startedAt,
       endsAt: session.endsAt,
       finished: Date.now() >= session.endsAt,

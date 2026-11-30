@@ -219,6 +219,8 @@ describe('Training (e2e)', () => {
       sessionId: training.sessionId,
       score: 1,
       attempts: 2,
+      wrongAnswers: 1,
+      accuracyPercent: 50,
       startedAt: training.startedAt,
       endsAt: training.endsAt,
       finished: false,

@@ -204,4 +204,43 @@ describe('TrainingService', () => {
     expect(session.pendingTasks).toHaveLength(9);
     expect(getReservedTaskKeys(session).size).toBe(10);
   });
+  it('returns zero accuracy when no answers were submitted', () => {
+    const { response } = startTraining();
+
+    const summary = service.getSummary(response.sessionId, 'player-1', 'guest');
+
+    expect(summary.score).toBe(0);
+    expect(summary.attempts).toBe(0);
+    expect(summary.wrongAnswers).toBe(0);
+    expect(summary.accuracyPercent).toBe(0);
+  });
+
+  it('calculates wrong answers and rounded accuracy', () => {
+    const { response, session } = startTraining();
+    const firstTask = session.currentTask;
+
+    service.submitAnswer(response.sessionId, 'player-1', 'guest', {
+      questionId: firstTask.id,
+      answer: firstTask.answer + 1,
+    });
+
+    service.submitAnswer(response.sessionId, 'player-1', 'guest', {
+      questionId: firstTask.id,
+      answer: firstTask.answer,
+    });
+
+    const secondTask = session.currentTask;
+
+    service.submitAnswer(response.sessionId, 'player-1', 'guest', {
+      questionId: secondTask.id,
+      answer: secondTask.answer,
+    });
+
+    const summary = service.getSummary(response.sessionId, 'player-1', 'guest');
+
+    expect(summary.score).toBe(2);
+    expect(summary.attempts).toBe(3);
+    expect(summary.wrongAnswers).toBe(1);
+    expect(summary.accuracyPercent).toBe(67);
+  });
 });
