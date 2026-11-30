@@ -13,14 +13,15 @@ datasource db {
 }
 
 model User {
-  id           String    @id @default(uuid()) @db.Uuid
-  email        String    @unique
-  nickname     String
-  nicknameKey  String    @unique
-  passwordHash String
-  createdAt    DateTime  @default(now())
-  updatedAt    DateTime  @updatedAt
-  sessions     Session[]
+  id              String           @id @default(uuid()) @db.Uuid
+  email           String           @unique
+  nickname        String
+  nicknameKey     String           @unique
+  passwordHash    String
+  createdAt       DateTime         @default(now())
+  updatedAt       DateTime         @updatedAt
+  sessions        Session[]
+  trainingResults TrainingResult[]
 }
 
 model Session {
@@ -44,4 +45,19 @@ model GuestSession {
   expiresAt DateTime
 
   @@index([expiresAt])
+}
+
+model TrainingResult {
+  id              String   @id @db.Uuid
+  userId          String   @db.Uuid
+  difficulty      String
+  operations      String[]
+  durationSeconds Int
+  score           Int
+  attempts        Int
+  startedAt       DateTime
+  finishedAt      DateTime
+  user            User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, finishedAt])
 }

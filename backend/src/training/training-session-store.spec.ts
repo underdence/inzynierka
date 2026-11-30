@@ -14,69 +14,70 @@ describe('TrainingSessionStore', () => {
 
   beforeEach(() => {
     jest.useFakeTimers();
-    jest.setSystemTime(new Date('2026-11-05T12:00:00Z'));
-
+    jest.setSystemTime(new Date('2026-11-30T12:00:00Z'));
     store = new TrainingSessionStore();
   });
 
   afterEach(() => {
-    store.onModuleDestroy();
     jest.useRealTimers();
     jest.restoreAllMocks();
   });
 
-  function createSession() {
-    return createTrainingSession('test-player', 'guest', {
+  function createSession(playerType: 'user' | 'guest' = 'guest') {
+    return createTrainingSession('test-player', playerType, {
       operations: ['addition'],
       difficulty: 'easy',
       durationSeconds: 30,
     });
   }
 
-  it('keeps sessions until the retention deadline and removes them at that deadline', () => {
+  it('stores a session and returns undefined for an unknown ID', () => {
     const session = createSession();
     store.save(session);
 
-    const removalTime = session.endsAt + 10 * 60 * 1000;
-
-    jest.setSystemTime(removalTime - 1);
-    store.removeExpired();
-
     expect(store.findById(session.id)).toBe(session);
-
-    jest.setSystemTime(removalTime);
-    store.removeExpired();
-
-    expect(store.findById(session.id)).toBeUndefined();
+    expect(store.findById('unknown-session')).toBeUndefined();
   });
 
-  it('keeps active and recently finished sessions', () => {
+  it('finds finished users and guests, including the exact deadline', () => {
     const active = createSession();
-    const recent = createSession();
-    recent.endsAt = Date.now() - 60_000;
+    const finishedUser = createSession('user');
+    const finishedGuest = createSession('guest');
+    finishedUser.endsAt = Date.now() - 1;
+    finishedGuest.endsAt = Date.now();
 
     store.save(active);
-    store.save(recent);
-    store.removeExpired();
+    store.save(finishedUser);
+    store.save(finishedGuest);
 
-    expect(store.findById(active.id)).toBe(active);
-    expect(store.findById(recent.id)).toBe(recent);
+    const finished = store.findFinished();
+
+    expect(finished).toHaveLength(2);
+    expect(finished).toEqual(
+      expect.arrayContaining([finishedUser, finishedGuest]),
+    );
+    expect(finished).not.toContain(active);
   });
 
-  it('runs cleanup periodically and stops it on destruction', () => {
-    const cleanup = jest.spyOn(store, 'removeExpired');
+  it('keeps old sessions until explicitly removed', () => {
+    const session = createSession('user');
+    store.save(session);
+    jest.setSystemTime(session.endsAt + 11 * 60 * 1000);
 
-    store.onModuleInit();
+    expect(store.findFinished()).toEqual([session]);
+    expect(store.findById(session.id)).toBe(session);
+  });
 
-    jest.advanceTimersByTime(59_999);
-    expect(cleanup).not.toHaveBeenCalled();
+  it('removes only the selected session and tolerates an unknown ID', () => {
+    const first = createSession();
+    const second = createSession();
+    store.save(first);
+    store.save(second);
 
-    jest.advanceTimersByTime(1);
-    expect(cleanup).toHaveBeenCalledTimes(1);
+    store.remove(first.id);
+    store.remove('unknown-session');
 
-    store.onModuleDestroy();
-
-    jest.advanceTimersByTime(120_000);
-    expect(cleanup).toHaveBeenCalledTimes(1);
+    expect(store.findById(first.id)).toBeUndefined();
+    expect(store.findById(second.id)).toBe(second);
   });
 });

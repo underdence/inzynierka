@@ -271,6 +271,7 @@ Backend obsługuje konta oraz tymczasowych gości.
 | POST | /auth/guest | Utworzenie sesji gościa z automatycznym nickiem |
 | GET | /auth/me | Odczyt aktualnego gracza |
 | POST | /auth/logout | Unieważnienie przesłanych sesji konta i gościa |
+| GET | /training/history | Ostatnie 20 wyników zalogowanego użytkownika |
 
 Rejestracja nie loguje automatycznie.
 
@@ -437,7 +438,7 @@ Zamienione argumenty dodawania i mnożenia są traktowane jako powtórzenie.
 
 - 400 — nieprawidłowe dane.
 - 401 — brak ważnej sesji gracza.
-- 403 — niedozwolone źródło żądania.
+- 403 — niedozwolone źródło żądania lub próba dostępu do historii treningów jako gość.
 - 404 — trening nie istnieje lub należy do innego gracza.
 - 409 — odpowiedź dotyczy nieaktualnego pytania.
 - 410 — czas treningu minął; podsumowanie nadal może być dostępne.
@@ -446,10 +447,44 @@ Zamienione argumenty dodawania i mnożenia są traktowane jako powtórzenie.
 Klient przeglądarkowy musi przesyłać ciasteczka, np. przez
 fetch z credentials: 'include'.
 
+### Historia treningów
+
+GET /training/history wymaga sesji zalogowanego użytkownika.
+Zwraca tablicę maksymalnie 20 najnowszych wyników tego użytkownika.
+Przy braku wyników zwraca []. Właściciel jest ustalany z sesji,
+nie z identyfikatora przekazanego przez klienta.
+
+Wyniki są sortowane po finishedAt malejąco, a przy jednakowym czasie
+po id malejąco. Limit 20 dotyczy odpowiedzi API; starsze wyniki
+pozostają w bazie. Odpowiedź ma nagłówek Cache-Control: no-store.
+
+Każdy wynik zawiera id, userId, difficulty, operations,
+durationSeconds, score, attempts, startedAt i finishedAt.
+Daty w historii są napisami ISO 8601 w UTC.
+W odpowiedziach rozpoczęcia treningu i podsumowania daty pozostają
+liczbami milisekund od epoki Unix.
+finishedAt oznacza zaplanowany koniec treningu, a nie moment zapisu w bazie.
+
+Brak ważnej sesji oznacza HTTP 401. Sesja gościa oznacza HTTP 403.
+Klient przeglądarkowy wysyła ciasteczka przez credentials: 'include'.
+
+Zastąp dotychczasową sekcję „Przechowywanie” poniższą treścią:
+
 ### Przechowywanie
 
-Treningi są przechowywane wyłącznie w pamięci pojedynczego procesu.
-Restart backendu usuwa treningi. Historia nie jest zapisywana w bazie.
+Bieżące treningi, pytania i kolejki są przechowywane w pamięci
+pojedynczego procesu backendu. Restart usuwa ten stan.
 
-Sesje kwalifikują się do usunięcia 10 minut po zakończeniu.
-Sprzątanie uruchamia się co minutę.
+Zakończone treningi zarejestrowanych użytkowników są zapisywane
+w PostgreSQL w tabeli TrainingResult. Wynik otrzymuje identyfikator
+sesji treningowej. Ponowne przetworzenie tej samej sesji nie tworzy
+duplikatu. Wyniki gości nie są zapisywane w historii.
+
+Przetwarzanie uruchamia się co minutę, dlatego wynik może pojawić się
+w historii z opóźnieniem. Sesja kwalifikuje się do usunięcia z pamięci
+10 minut po zakończeniu. Dla użytkownika usunięcie następuje dopiero
+po udanym zapisie; po błędzie sesja pozostaje do kolejnej próby.
+Sesje gości są usuwane bez zapisywania wyniku.
+
+Wyniki zapisane w bazie przetrwają restart backendu. Restart lub awaria
+przed cyklicznym zapisem może utracić jeszcze niezapisany wynik.

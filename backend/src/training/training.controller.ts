@@ -9,6 +9,7 @@ import {
   HttpCode,
   Param,
   ParseUUIDPipe,
+  ForbiddenException,
 } from '@nestjs/common';
 import { PlayerAuthGuard } from '../auth/player-auth.guard';
 import type { PlayerRequest } from '../auth/player-request';
@@ -21,11 +22,16 @@ import type {
   TrainingSummary,
 } from './training.types';
 import { SubmitTrainingAnswerDto } from './dto/submit-training-answer.dto';
+import { TrainingHistoryService } from './training-history.service';
+import type { TrainingResult } from '../generated/prisma/client.js';
 
 @Controller('training')
 @UseGuards(PlayerAuthGuard)
 export class TrainingController {
-  constructor(private readonly trainingService: TrainingService) {}
+  constructor(
+    private readonly trainingService: TrainingService,
+    private readonly trainingHistoryService: TrainingHistoryService,
+  ) {}
 
   @Post()
   @Header('Cache-Control', 'no-store')
@@ -82,5 +88,17 @@ export class TrainingController {
       request.player.id,
       request.player.type,
     );
+  }
+
+  @Get('history')
+  @Header('Cache-Control', 'no-store')
+  getHistory(@Req() request: PlayerRequest): Promise<TrainingResult[]> {
+    if (request.player.type !== 'user') {
+      throw new ForbiddenException(
+        'Historia treningów jest dostępna po zalogowaniu.',
+      );
+    }
+
+    return this.trainingHistoryService.findRecentByUser(request.player.id);
   }
 }
