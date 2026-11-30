@@ -48,6 +48,8 @@ export interface TrainingSummary {
   sessionId: string;
   score: number;
   attempts: number;
+  wrongAnswers: number;
+  accuracyPercent: number;
   startedAt: number;
   endsAt: number;
   finished: boolean;

@@ -415,6 +415,14 @@ Ponowiona odpowiedź na poprzednie pytanie jest odrzucana.
 Backend kontroluje czas, właściciela treningu i punktację.
 Poprawne odpowiedzi oraz kolejka zadań nie są wysyłane klientowi.
 
+### Statystyki i stan podsumowania
+- wrongAnswers — liczbę błędnych prób, obliczaną jako attempts - score;
+- accuracyPercent — procent poprawnych prób, zaokrąglony do liczby całkowitej;
+  przy braku prób wynosi 0;
+- finished — informację, czy upłynął czas treningu według serwera.
+
+Podsumowanie z finished: false przedstawia bieżący stan, a nie wynik końcowy.
+
 ### Generowanie zadań
 
 Zakresy liczb znajdują się w backend/src/math/math.config.ts.
