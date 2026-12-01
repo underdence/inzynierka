@@ -488,3 +488,59 @@ Sesje gości są usuwane bez zapisywania wyniku.
 
 Wyniki zapisane w bazie przetrwają restart backendu. Restart lub awaria
 przed cyklicznym zapisem może utracić jeszcze niezapisany wynik.
+
+## Model i cykl życia pokoju
+
+Model pokoju i reguły jego cyklu życia znajdują się w
+`backend/src/rooms/`.
+
+### Uczestnicy
+
+Pokój może zawierać maksymalnie dwóch graczy.
+
+Dostępne role:
+
+- HOST — gospodarz pokoju;
+- GUEST — drugi uczestnik pokoju.
+
+Rola w pokoju jest niezależna od typu sesji gracza.
+Gotowość uczestnika i stan jego połączenia są oddzielnymi
+właściwościami.
+
+### Stany pokoju
+
+| Stan | Znaczenie | Dozwolone przejścia |
+|---|---|---|
+| WAITING | Oczekiwanie na uczestnika lub gotowość | READY, CLOSED |
+| READY | Obaj uczestnicy są gotowi i połączeni | WAITING, PLAYING, CLOSED |
+| PLAYING | Pojedynek w trakcie | FINISHED |
+| FINISHED | Pojedynek zakończony | WAITING, CLOSED |
+| CLOSED | Pokój zamknięty | Brak |
+
+### Reguły pokoju
+
+Nowy uczestnik może dołączyć wyłącznie do pokoju w stanie WAITING,
+w którym znajduje się wolne miejsce.
+
+Gotowość pokoju wymaga obecności dwóch połączonych uczestników,
+którzy potwierdzili gotowość do gry.
+
+Rozłączenie uczestnika nie zwalnia jego miejsca ani nie zmienia roli.
+Powrót jest dozwolony dla rozłączonego uczestnika pokoju,
+który nie został zamknięty.
+
+Rewanż wymaga stanu FINISHED oraz obecności dwóch połączonych
+uczestników.
+
+### Wygasanie pokoju
+
+Limit nieaktywności wynosi 30 minut.
+Pokój w stanie PLAYING nie podlega wygasaniu.
+Pokój w stanie CLOSED kwalifikuje się do natychmiastowego usunięcia.
+
+Czas utworzenia i ostatniej aktywności pokoju jest przechowywany
+w milisekundach od epoki Unix.
+
+Limity znajdują się w `backend/src/rooms/room.constants.ts`.
+Reguły cyklu życia są testowane niezależnie od komunikacji
+Socket.IO i warstwy bazy danych.
