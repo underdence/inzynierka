@@ -1,2 +1,5 @@
 export const MAX_ROOM_PLAYERS = 2;
 export const ROOM_IDLE_TTL_MS = 30 * 60 * 1000;
+export const ROOM_CODE_LENGTH = 6;
+export const ROOM_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+export const ROOM_CODE_MAX_ATTEMPTS = 10;

@@ -8,6 +8,7 @@ import { HttpExceptionFilter } from './common/filters/http-exception.filter';
 import { AuthModule } from './auth/auth.module';
 import { RealtimeModule } from './realtime/realtime.module';
 import { TrainingModule } from './training/training.module';
+import { RoomsModule } from './rooms/rooms.module';
 
 @Module({
   imports: [
@@ -18,6 +19,7 @@ import { TrainingModule } from './training/training.module';
     AuthModule,
     RealtimeModule,
     TrainingModule,
+    RoomsModule,
   ],
   controllers: [AppController],
   providers: [

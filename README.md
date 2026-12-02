@@ -544,3 +544,49 @@ w milisekundach od epoki Unix.
 Limity znajdują się w `backend/src/rooms/room.constants.ts`.
 Reguły cyklu życia są testowane niezależnie od komunikacji
 Socket.IO i warstwy bazy danych.
+
+## Generator kodów i przechowywanie pokojów
+
+### Kody pokojów
+
+Backend generuje losowe kody składające się z 6 znaków.
+Dozwolone są wielkie litery i cyfry, z wyłączeniem znaków
+0, O, 1 oraz I, które mogą być mylone podczas przepisywania.
+
+Losowanie wykorzystuje funkcję randomInt z modułu node:crypto.
+Generator sprawdza zajęte kody i wykonuje maksymalnie 10 prób.
+Po wyczerpaniu prób zgłasza błąd.
+
+### Przechowywanie pokojów
+
+Pokoje są przechowywane w pamięci procesu backendu przez
+RoomStoreService, wykorzystujący strukturę Map.
+Kluczem jest kod pokoju, a wartością obiekt Room.
+
+Serwis umożliwia generowanie kodów, dodawanie, pobieranie
+i usuwanie pokojów oraz sprawdzanie dostępności kodów.
+Dodanie pokoju z zajętym kodem jest odrzucane.
+
+RoomsModule udostępnia serwis innym modułom aplikacji.
+
+### Ważność kodów
+
+Ważność kodu wynika z cyklu życia pokoju.
+Wygasłe pokoje są usuwane podczas pobierania pokoju
+lub zbioru zajętych kodów. Zwolniony kod może zostać
+ponownie wykorzystany.
+
+### Testy
+
+Generator kodów i magazyn pokojów obejmują 22 testy jednostkowe,
+sprawdzające między innymi format kodów, kolizje, limit prób,
+przechowywanie pokojów i ich wygasanie.
+
+### Ograniczenia
+
+Restart backendu usuwa wszystkie pokoje z pamięci.
+Wygasłe pokoje są usuwane na żądanie, bez okresowego
+czyszczenia w tle.
+
+Wygenerowanie kodu nie oznacza jego rezerwacji.
+Kod zostaje zajęty po dodaniu pokoju do magazynu.
