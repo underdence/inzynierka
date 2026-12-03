@@ -41,6 +41,10 @@ export function getTrainingSummary(sessionId) {
     return apiRequest(`/training/${sessionId}/summary`);
 }
 
+export function getTrainingHistory() {
+    return apiRequest('/training/history');
+}
+
 export function formatQuestion(question) {
     if (!question) {
         return '';
