@@ -15,6 +15,7 @@ import type { MathTask } from '../math/math.types';
 import { prepareTaskKeys } from './prepare-task-keys';
 import { generateUnusedTask } from '../math/generate-unused-task';
 import { getTaskKey } from '../math/get-task-key';
+import { TrainingHistoryService } from './training-history.service';
 import {
   ConflictException,
   GoneException,
@@ -24,7 +25,10 @@ import {
 
 @Injectable()
 export class TrainingService {
-  constructor(private readonly store: TrainingSessionStore) {}
+  constructor(
+    private readonly store: TrainingSessionStore,
+    private readonly history: TrainingHistoryService,
+  ) {}
 
   start(
     playerId: string,
@@ -140,12 +144,16 @@ export class TrainingService {
     };
   }
 
-  getSummary(
+  async getSummary(
     sessionId: string,
     playerId: string,
     playerType: 'user' | 'guest',
-  ): TrainingSummary {
+  ): Promise<TrainingSummary> {
     const session = this.findOwnedSession(sessionId, playerId, playerType);
+    const finished = Date.now() >= session.endsAt;
+    if (finished) {
+      await this.history.saveFinishedSession(session);
+    }
     const wrongAnswers = session.attempts - session.score;
     let accuracyPercent: number;
 
@@ -163,7 +171,7 @@ export class TrainingService {
       accuracyPercent,
       startedAt: session.startedAt,
       endsAt: session.endsAt,
-      finished: Date.now() >= session.endsAt,
+      finished,
     };
   }
 }

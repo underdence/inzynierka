@@ -14,6 +14,7 @@ import {
 import { TrainingService } from './training.service';
 import { TrainingSessionStore } from './training-session.store';
 import { getReservedTaskKeys } from './get-reserved-task-keys';
+import type { TrainingHistoryService } from './training-history.service';
 
 describe('TrainingService', () => {
   let store: TrainingSessionStore;
@@ -24,7 +25,9 @@ describe('TrainingService', () => {
     jest.setSystemTime(new Date('2026-11-05T12:00:00Z'));
 
     store = new TrainingSessionStore();
-    service = new TrainingService(store);
+    service = new TrainingService(store, {
+      saveFinishedSession: async () => undefined,
+    } as unknown as TrainingHistoryService);
   });
 
   afterEach(() => {
@@ -112,19 +115,19 @@ describe('TrainingService', () => {
     expect(session.attempts).toBe(1);
   });
 
-  it('rejects access by a different player or player type', () => {
+  it('rejects access by a different player or player type', async () => {
     const { response } = startTraining();
 
-    expect(() =>
+    await expect(
       service.getSummary(response.sessionId, 'player-2', 'guest'),
-    ).toThrow(NotFoundException);
+    ).rejects.toThrow(NotFoundException);
 
-    expect(() =>
+    await expect(
       service.getSummary(response.sessionId, 'player-1', 'user'),
-    ).toThrow(NotFoundException);
+    ).rejects.toThrow(NotFoundException);
   });
 
-  it('rejects answers at the deadline but still returns the summary', () => {
+  it('rejects answers at the deadline but still returns the summary', async () => {
     const { response, session } = startTraining();
 
     jest.setSystemTime(session.endsAt);
@@ -140,7 +143,7 @@ describe('TrainingService', () => {
       service.getCurrentQuestion(response.sessionId, 'player-1', 'guest'),
     ).toThrow(GoneException);
 
-    const summary = service.getSummary(response.sessionId, 'player-1', 'guest');
+    const summary = await service.getSummary(response.sessionId, 'player-1', 'guest');
 
     expect(summary.finished).toBe(true);
     expect(summary.score).toBe(0);
@@ -204,10 +207,10 @@ describe('TrainingService', () => {
     expect(session.pendingTasks).toHaveLength(9);
     expect(getReservedTaskKeys(session).size).toBe(10);
   });
-  it('returns zero accuracy when no answers were submitted', () => {
+  it('returns zero accuracy when no answers were submitted', async () => {
     const { response } = startTraining();
 
-    const summary = service.getSummary(response.sessionId, 'player-1', 'guest');
+    const summary = await service.getSummary(response.sessionId, 'player-1', 'guest');
 
     expect(summary.score).toBe(0);
     expect(summary.attempts).toBe(0);
@@ -215,7 +218,7 @@ describe('TrainingService', () => {
     expect(summary.accuracyPercent).toBe(0);
   });
 
-  it('calculates wrong answers and rounded accuracy', () => {
+  it('calculates wrong answers and rounded accuracy', async () => {
     const { response, session } = startTraining();
     const firstTask = session.currentTask;
 
@@ -236,7 +239,7 @@ describe('TrainingService', () => {
       answer: secondTask.answer,
     });
 
-    const summary = service.getSummary(response.sessionId, 'player-1', 'guest');
+    const summary = await service.getSummary(response.sessionId, 'player-1', 'guest');
 
     expect(summary.score).toBe(2);
     expect(summary.attempts).toBe(3);

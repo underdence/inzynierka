@@ -222,6 +222,14 @@ describe('Training history (e2e)', () => {
     if (!session) throw new Error('Missing training session.');
     session.endsAt = Date.now() - 1_000;
     session.startedAt = session.endsAt - 30_000;
+    await request(app.getHttpServer())
+      .get(`/training/${training.sessionId}/summary`)
+      .set('Cookie', owner.cookie)
+      .expect(200)
+      .expect((response) => {
+        expect(response.body).toMatchObject({ finished: true, score: 1 });
+      });
+    expect(await prisma.trainingResult.count({ where: { id: session.id } })).toBe(1);
     await maintenance.processFinishedSessions();
     await maintenance.processFinishedSessions();
     expect(

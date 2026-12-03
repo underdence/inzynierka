@@ -480,14 +480,16 @@ w PostgreSQL w tabeli TrainingResult. Wynik otrzymuje identyfikator
 sesji treningowej. Ponowne przetworzenie tej samej sesji nie tworzy
 duplikatu. Wyniki gości nie są zapisywane w historii.
 
-Przetwarzanie uruchamia się co minutę, dlatego wynik może pojawić się
-w historii z opóźnieniem. Sesja kwalifikuje się do usunięcia z pamięci
+Pobranie końcowego podsumowania zapisuje wynik użytkownika przed zwróceniem
+odpowiedzi, dzięki czemu jest od razu dostępny w historii. Cykliczne
+przetwarzanie co minutę zapisuje także zakończone sesje, dla których klient
+nie pobrał podsumowania. Sesja kwalifikuje się do usunięcia z pamięci
 10 minut po zakończeniu. Dla użytkownika usunięcie następuje dopiero
 po udanym zapisie; po błędzie sesja pozostaje do kolejnej próby.
 Sesje gości są usuwane bez zapisywania wyniku.
 
 Wyniki zapisane w bazie przetrwają restart backendu. Restart lub awaria
-przed cyklicznym zapisem może utracić jeszcze niezapisany wynik.
+przed zapisem może utracić jeszcze niezapisany wynik.
 
 ## Model i cykl życia pokoju
 

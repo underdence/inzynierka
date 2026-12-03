@@ -82,7 +82,7 @@ export class TrainingController {
     @Param('sessionId', new ParseUUIDPipe({ version: '4' }))
     sessionId: string,
     @Req() request: PlayerRequest,
-  ): TrainingSummary {
+  ): Promise<TrainingSummary> {
     return this.trainingService.getSummary(
       sessionId,
       request.player.id,
