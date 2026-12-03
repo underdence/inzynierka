@@ -143,7 +143,11 @@ describe('TrainingService', () => {
       service.getCurrentQuestion(response.sessionId, 'player-1', 'guest'),
     ).toThrow(GoneException);
 
-    const summary = await service.getSummary(response.sessionId, 'player-1', 'guest');
+    const summary = await service.getSummary(
+      response.sessionId,
+      'player-1',
+      'guest',
+    );
 
     expect(summary.finished).toBe(true);
     expect(summary.score).toBe(0);
@@ -210,7 +214,11 @@ describe('TrainingService', () => {
   it('returns zero accuracy when no answers were submitted', async () => {
     const { response } = startTraining();
 
-    const summary = await service.getSummary(response.sessionId, 'player-1', 'guest');
+    const summary = await service.getSummary(
+      response.sessionId,
+      'player-1',
+      'guest',
+    );
 
     expect(summary.score).toBe(0);
     expect(summary.attempts).toBe(0);
@@ -239,7 +247,11 @@ describe('TrainingService', () => {
       answer: secondTask.answer,
     });
 
-    const summary = await service.getSummary(response.sessionId, 'player-1', 'guest');
+    const summary = await service.getSummary(
+      response.sessionId,
+      'player-1',
+      'guest',
+    );
 
     expect(summary.score).toBe(2);
     expect(summary.attempts).toBe(3);

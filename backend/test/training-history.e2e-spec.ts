@@ -229,7 +229,9 @@ describe('Training history (e2e)', () => {
       .expect((response) => {
         expect(response.body).toMatchObject({ finished: true, score: 1 });
       });
-    expect(await prisma.trainingResult.count({ where: { id: session.id } })).toBe(1);
+    expect(
+      await prisma.trainingResult.count({ where: { id: session.id } }),
+    ).toBe(1);
     await maintenance.processFinishedSessions();
     await maintenance.processFinishedSessions();
     expect(
