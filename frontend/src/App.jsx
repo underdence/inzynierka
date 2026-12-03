@@ -1,26 +1,15 @@
-
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { ApiError } from './api/client';
-import {
-  formatQuestion,
-  getTrainingQuestion,
-  getTrainingSummary,
-  startTraining,
-  submitTrainingAnswer,
-} from './api/training';
-import { usePlayerSession } from './hooks/usePlayerSession';
-import styles from './App.module.scss';
-
-const ops = ['+', '−', '×', '÷'];
-
-const formatTime = (ms) => {
-  const seconds = Math.floor(Math.max(0, ms) / 1000);
-
-  return [
-    String(Math.floor(seconds / 60)).padStart(2, '0'),
-    String(seconds % 60).padStart(2, '0'),
-  ].join(':');
-};
+import { useEffect, useState } from "react";
+import { login, logout, register, createGuestSession } from "./api/auth";
+import { getTrainingHistory } from "./api/training";
+import { usePlayerSession } from "./hooks/usePlayerSession";
+import styles from "./App.module.scss";
+import AppHeader from "./components/AppHeader";
+import DuelView from "./components/DuelView";
+import ProfileView from "./components/ProfileView";
+import AccountView from "./components/AccountView";
+import HomeView from "./components/HomeView";
+import TrainingView from "./components/TrainingView";
+import { useTraining } from "./hooks/useTraining";
 
 const getErrorMessage = (error, fallback) =>
   error instanceof Error ? error.message : fallback;
@@ -28,706 +17,177 @@ const getErrorMessage = (error, fallback) =>
 export default function App() {
   const playerSession = usePlayerSession();
   const [theme, setTheme] = useState(() =>
-    document.documentElement.dataset.theme === 'light' ? 'light' : 'dark',
+    document.documentElement.dataset.theme === "light" ? "light" : "dark",
   );
 
   const toggleTheme = () => {
-    const nextTheme = theme === 'dark' ? 'light' : 'dark';
+    const nextTheme = theme === "dark" ? "light" : "dark";
     document.documentElement.dataset.theme = nextTheme;
-    document.querySelector('meta[name="theme-color"]')?.setAttribute(
-      'content', nextTheme === 'dark' ? '#101211' : '#f2f5f0',
-    );
+    document
+      .querySelector('meta[name="theme-color"]')
+      ?.setAttribute("content", nextTheme === "dark" ? "#101211" : "#f2f5f0");
     try {
-      localStorage.setItem('math-duel-theme', nextTheme);
-    } catch {
-    }
+      localStorage.setItem("math-duel-theme", nextTheme);
+    } catch {}
     setTheme(nextTheme);
   };
 
-  const [view, setView] = useState('start');
-  const [stage, setStage] = useState('setup');
+  const [view, setView] = useState("start");
+  const [lastNavView, setLastNavView] = useState("start");
+  const [isCompact, setIsCompact] = useState(
+    () => window.matchMedia("(max-width: 760px)").matches,
+  );
+  const [accountMode, setAccountMode] = useState("login");
+  const [accountForm, setAccountForm] = useState({
+    email: "",
+    nickname: "",
+    password: "",
+  });
+  const [accountError, setAccountError] = useState("");
+  const [accountLoading, setAccountLoading] = useState(false);
+  const [history, setHistory] = useState([]);
+  const [historyError, setHistoryError] = useState("");
+  const [historyLoading, setHistoryLoading] = useState(false);
 
-  const [selected, setSelected] = useState(['+', '−', '×']);
-  const [difficulty, setDifficulty] = useState('medium');
-  const [duration, setDuration] = useState(60);
+  const session = useTraining(playerSession.status);
+  const { stage, active, reset } = session;
 
-  const [training, setTraining] = useState(null);
-  const [question, setQuestion] = useState(null);
-  const [answer, setAnswer] = useState('');
-
-  const [score, setScore] = useState(0);
-  const [attempts, setAttempts] = useState(0);
-  const [streak, setStreak] = useState(0);
-  const [elapsed, setElapsed] = useState(0);
-
-  const [summary, setSummary] = useState(null);
-  const [error, setError] = useState('');
-  const [loading, setLoading] = useState(false);
-
-  const input = useRef(null);
-  const requestLocked = useRef(false);
-  const finishLocked = useRef(false);
-  const runId = useRef(0);
-
-  const active = stage === 'active';
-
-  const correct = summary?.score ?? score;
-  const totalAttempts = summary?.attempts ?? attempts;
-  const incorrect = Math.max(0, totalAttempts - correct);
-
-  const accuracy = totalAttempts
-    ? Math.round((correct / totalAttempts) * 100)
-    : 0;
-
-  const sessionDuration = training
-    ? training.endsAt - training.startedAt
-    : duration * 1000;
-
-  const remaining = Math.max(0, sessionDuration - elapsed);
-
-  const progress = stage === 'result'
-    ? 100
-    : training
-      ? Math.min(100, Math.round((elapsed / sessionDuration) * 100))
-      : 0;
-
-  const reset = () => {
-    runId.current += 1;
-    requestLocked.current = false;
-    finishLocked.current = false;
-
-    setStage('setup');
-    setTraining(null);
-    setQuestion(null);
-    setAnswer('');
-    setScore(0);
-    setAttempts(0);
-    setStreak(0);
-    setElapsed(0);
-    setSummary(null);
-    setError('');
-    setLoading(false);
-  };
+  useEffect(() => {
+    const query = window.matchMedia("(max-width: 760px)");
+    const update = () => setIsCompact(query.matches);
+    query.addEventListener("change", update);
+    return () => query.removeEventListener("change", update);
+  }, []);
 
   const go = (nextView) => {
+    if (view === nextView) return;
+    if (
+      view === "training" &&
+      (active || stage === "finishing") &&
+      !window.confirm("Trening jeszcze trwa. Przerwać go i przejść dalej?")
+    )
+      return;
+    if (nextView === "profile") {
+      setHistoryLoading(true);
+      setHistoryError("");
+    }
     reset();
+    if (["start", "training", "duel"].includes(nextView))
+      setLastNavView(nextView);
     setView(nextView);
   };
 
-  const finish = useCallback(async (currentTraining, currentRun) => {
-    if (
-      !currentTraining ||
-      finishLocked.current ||
-      runId.current !== currentRun
-    ) {
-      return;
-    }
-
-    finishLocked.current = true;
-    setStage('result');
-    setLoading(true);
-    setError('');
-
-    try {
-      const result = await getTrainingSummary(
-        currentTraining.sessionId,
-      );
-
-      if (runId.current !== currentRun) {
-        return;
-      }
-
-      setSummary(result);
-      setScore(result.score);
-      setAttempts(result.attempts);
-      setElapsed(result.endsAt - result.startedAt);
-    } catch (caught) {
-      if (runId.current === currentRun) {
-        setError(
-          getErrorMessage(
-            caught,
-            'Nie udało się pobrać wyniku treningu.',
-          ),
-        );
-      }
-    } finally {
-      if (runId.current === currentRun) {
-        setLoading(false);
-        finishLocked.current = false;
-      }
-    }
-  }, []);
-
   useEffect(() => {
-    if (!active || !training) {
-      return;
-    }
-
-    const currentRun = runId.current;
-
-    const tick = () => {
-      if (runId.current !== currentRun) {
-        return;
-      }
-
-      const now = Date.now();
-      const elapsedMs = Math.min(
-        sessionDuration,
-        Math.max(0, now - training.startedAt),
-      );
-
-      setElapsed(elapsedMs);
-
-      if (now >= training.endsAt) {
-        void finish(training, currentRun);
-      }
-    };
-
-    tick();
-
-    const interval = window.setInterval(tick, 100);
-
-    return () => window.clearInterval(interval);
-  }, [active, training, sessionDuration, finish]);
-
-  useEffect(() => {
-    if (active && !loading && question) {
-      input.current?.focus();
-    }
-  }, [active, loading, question]);
-
-  const start = async () => {
-    if (
-      !selected.length ||
-      playerSession.status !== 'ready' ||
-      loading
-    ) {
-      return;
-    }
-
-    reset();
-
-    const currentRun = runId.current;
-    setLoading(true);
-
-    try {
-      const result = await startTraining(
-        selected,
-        difficulty,
-        duration,
-      );
-
-      if (runId.current !== currentRun) {
-        return;
-      }
-
-      setTraining({
-        sessionId: result.sessionId,
-        startedAt: result.startedAt,
-        endsAt: result.endsAt,
+    if (view !== "profile" || playerSession.player?.type !== "user") return;
+    let cancelled = false;
+    setHistoryLoading(true);
+    setHistoryError("");
+    getTrainingHistory()
+      .then((items) => {
+        if (!cancelled) setHistory(items);
+      })
+      .catch((caught) => {
+        if (!cancelled)
+          setHistoryError(
+            getErrorMessage(caught, "Nie udało się pobrać historii."),
+          );
+      })
+      .finally(() => {
+        if (!cancelled) setHistoryLoading(false);
       });
+    return () => {
+      cancelled = true;
+    };
+  }, [view, playerSession.player?.id]);
 
-      setQuestion(result.question);
-      setScore(result.score);
-      setStage('active');
+  const submitAccount = async (event) => {
+    event.preventDefault();
+    if (accountLoading) return;
+    setAccountLoading(true);
+    setAccountError("");
+    try {
+      const { email, nickname, password } = accountForm;
+      if (accountMode === "register") await register(email, nickname, password);
+      const response = await login(email, password);
+      playerSession.setPlayer(response.player);
+      setHistory([]);
+      setAccountForm({ email: "", nickname: "", password: "" });
+      go("start");
     } catch (caught) {
-      if (runId.current === currentRun) {
-        setError(
-          getErrorMessage(
-            caught,
-            'Nie udało się rozpocząć treningu.',
-          ),
-        );
-      }
+      setAccountError(getErrorMessage(caught, "Nie udało się zalogować."));
     } finally {
-      if (runId.current === currentRun) {
-        setLoading(false);
-      }
+      setAccountLoading(false);
     }
   };
 
-  const submit = async (event) => {
-    event.preventDefault();
-
-    if (
-      !active ||
-      !training ||
-      !question ||
-      requestLocked.current ||
-      Date.now() >= training.endsAt
-    ) {
-      return;
-    }
-
-    const value = answer.trim();
-    const numericAnswer = Number(value);
-
-    if (
-      !/^-?\d+$/.test(value) ||
-      !Number.isSafeInteger(numericAnswer)
-    ) {
-      setError('Wpisz poprawną liczbę całkowitą.');
-      return;
-    }
-
-    const currentRun = runId.current;
-
-    requestLocked.current = true;
-    setLoading(true);
-    setError('');
-
+  const signOut = async () => {
+    if (accountLoading) return;
+    setAccountLoading(true);
+    setAccountError("");
     try {
-      const result = await submitTrainingAnswer(
-        training.sessionId,
-        question.id,
-        numericAnswer,
-      );
-
-      if (runId.current !== currentRun) {
-        return;
-      }
-
-      setScore(result.score);
-      setAttempts(result.attempts);
-      setQuestion(result.question);
-      setAnswer('');
-
-      if (result.correct) {
-        setStreak((previous) => previous + 1);
-      } else {
-        setStreak(0);
-        setError('Niepoprawny wynik. Spróbuj ponownie.');
-      }
-
-      if (Date.now() >= training.endsAt) {
-        await finish(training, currentRun);
-      }
+      await logout();
+      const response = await createGuestSession();
+      playerSession.setPlayer(response.player);
+      setHistory([]);
+      go("start");
     } catch (caught) {
-      if (runId.current !== currentRun) {
-        return;
-      }
-
-      if (caught instanceof ApiError && caught.status === 410) {
-        await finish(training, currentRun);
-        return;
-      }
-
-      if (caught instanceof ApiError && caught.status === 409) {
-        try {
-          const updatedQuestion = await getTrainingQuestion(
-            training.sessionId,
-          );
-
-          if (runId.current === currentRun) {
-            setQuestion(updatedQuestion);
-            setAnswer('');
-            setError('Zadanie zostało odświeżone.');
-          }
-        } catch (refreshError) {
-          if (runId.current !== currentRun) {
-            return;
-          }
-
-          if (
-            refreshError instanceof ApiError &&
-            refreshError.status === 410
-          ) {
-            await finish(training, currentRun);
-          } else {
-            setError(
-              getErrorMessage(
-                refreshError,
-                'Nie udało się odświeżyć zadania.',
-              ),
-            );
-          }
-        }
-
-        return;
-      }
-
-      setError(
-        getErrorMessage(
-          caught,
-          'Nie udało się sprawdzić odpowiedzi.',
-        ),
-      );
+      go("account");
+      setAccountError(getErrorMessage(caught, "Nie udało się wylogować."));
     } finally {
-      if (runId.current === currentRun) {
-        requestLocked.current = false;
-        setLoading(false);
-      }
+      setAccountLoading(false);
     }
   };
 
   return (
     <div className={styles.shell}>
       <div className={styles.frame}>
-        <header className={styles.header}>
-          <button
-            className={styles.brand}
-            onClick={() => go('start')}
-            aria-label="Math Duel — ekran startowy"
-          >
-            <span className={styles.mark} aria-hidden="true">
-              <span className={styles.markPlus}>+</span>
-              <span className={styles.markCross}>×</span>
-            </span>
+        <AppHeader
+          {...{
+            view,
+            lastNavView,
+            playerSession,
+            theme,
+            toggleTheme,
+            go,
+            setAccountMode,
+            accountLoading,
+            signOut,
+          }}
+        />
 
-            <span className={styles.brandName}>
-              math<span>duel</span>
-              <span className={styles.brandPeriod}>.</span>
-            </span>
-          </button>
+        <main
+          className={`${styles.main} ${view === "profile" ? styles.profileScroll : ""}`}
+        >
+          {view === "duel" && <DuelView go={go} />}
 
-          <div className={styles.headerActions}>
-            <button
-              type="button"
-              className={styles.themeToggle}
-              onClick={toggleTheme}
-              aria-label={theme === 'dark' ? 'Włącz tryb jasny' : 'Włącz tryb ciemny'}
-              title={theme === 'dark' ? 'Tryb jasny' : 'Tryb ciemny'}
-            >
-              <span aria-hidden="true">{theme === 'dark' ? '☀' : '☾'}</span>
-              <span>{theme === 'dark' ? 'Jasny' : 'Ciemny'}</span>
-            </button>
-            {view !== 'start' && (
-              <button
-                className={styles.backHome}
-                onClick={() => go('start')}
-              >
-                ← Wróć na start
-              </button>
-            )}
-          </div>
-        </header>
-
-        <main className={styles.main}>
-          {view === 'start' && (
-            <section className={styles.home}>
-              <div className={styles.hero}>
-                <span className={styles.homeEyebrow}>
-                  Sprawdź swój umysł
-                </span>
-
-                <h1>SZYBKIE LICZENIE</h1>
-                <p>Wybierz tryb i zaczynaj.</p>
-
-                <div className={styles.choices}>
-                  <button
-                    type="button"
-                    className={styles.choice}
-                    onClick={() => go('training')}
-                  >
-                    <span
-                      className={styles.choiceSymbol}
-                      aria-hidden="true"
-                    >
-                      ∑
-                    </span>
-
-                    <span className={styles.choiceText}>
-                      <strong>Trening</strong>
-                      <small>Ćwicz we własnym tempie</small>
-                    </span>
-
-                    <span className={styles.choiceArrow}>↗</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    className={`${styles.choice} ${styles.choiceDisabled}`}
-                    disabled
-                    aria-disabled="true"
-                  >
-                    <span
-                      className={styles.choiceSymbol}
-                      aria-hidden="true"
-                    >
-                      ⚡
-                    </span>
-
-                    <span className={styles.choiceText}>
-                      <strong>Pojedynek 1v1</strong>
-                      <small>Wkrótce dostępny</small>
-                    </span>
-
-                    <span className={styles.choiceArrow}>—</span>
-                  </button>
-                </div>
-              </div>
-
-              <div className={styles.homeArt} aria-hidden="true">
-                <div className={styles.numberHalo}>
-                  <span className={styles.haloNumber}>07</span>
-                  <span className={styles.haloMath}>
-                    9 × 8 = 72
-                  </span>
-                </div>
-
-                <span className={styles.mathFloat}>+ − × ÷</span>
-              </div>
-            </section>
+          {view === "profile" && playerSession.player?.type === "user" && (
+            <ProfileView
+              {...{ playerSession, history, historyError, historyLoading, go }}
+            />
           )}
 
-          {view === 'training' && (
-            <section className={styles.workspace}>
-              <aside className={styles.settings}>
-                <div className={styles.panelTitle}>
-                  <h2>Ustawienia</h2>
-                </div>
+          {view === "account" && (
+            <AccountView
+              {...{
+                accountMode,
+                setAccountMode,
+                accountForm,
+                setAccountForm,
+                accountError,
+                setAccountError,
+                accountLoading,
+                submitAccount,
+              }}
+            />
+          )}
 
-                <label>RODZAJ DZIAŁAŃ</label>
+          {view === "start" && <HomeView go={go} />}
 
-                <div className={styles.operators}>
-                  {ops.map((op) => (
-                    <button
-                      key={op}
-                      type="button"
-                      disabled={active || loading}
-                      aria-pressed={selected.includes(op)}
-                      className={
-                        selected.includes(op) ? styles.chosen : ''
-                      }
-                      onClick={() =>
-                        setSelected((previous) =>
-                          previous.includes(op)
-                            ? previous.filter((item) => item !== op)
-                            : [...previous, op],
-                        )
-                      }
-                    >
-                      {op}
-                    </button>
-                  ))}
-                </div>
-
-                <label htmlFor="difficulty">
-                  POZIOM TRUDNOŚCI
-                </label>
-
-                <select
-                  id="difficulty"
-                  disabled={active || loading}
-                  value={difficulty}
-                  onChange={(event) =>
-                    setDifficulty(event.target.value)
-                  }
-                >
-                  <option value="easy">Łatwy</option>
-                  <option value="medium">Średni</option>
-                  <option value="hard">Trudny</option>
-                </select>
-
-                <label htmlFor="duration">
-                  CZAS TRENINGU
-                </label>
-
-                <select
-                  id="duration"
-                  disabled={active || loading}
-                  value={duration}
-                  onChange={(event) =>
-                    setDuration(Number(event.target.value))
-                  }
-                >
-                  <option value={30}>30 sekund</option>
-                  <option value={60}>60 sekund</option>
-                  <option value={120}>120 sekund</option>
-                </select>
-
-                {active ? (
-                  <button
-                    className={styles.secondary}
-                    onClick={reset}
-                  >
-                    Przerwij trening
-                  </button>
-                ) : (
-                  <button
-                    className={styles.primary}
-                    disabled={
-                      !selected.length ||
-                      loading ||
-                      playerSession.status !== 'ready'
-                    }
-                    onClick={start}
-                  >
-                    {loading
-                      ? 'Ładowanie...'
-                      : stage === 'result'
-                        ? 'Nowa sesja'
-                        : 'Rozpocznij'}
-                    <span>↗</span>
-                  </button>
-                )}
-
-                {!selected.length && (
-                  <p className={styles.notice}>
-                    Wybierz co najmniej jedno działanie.
-                  </p>
-                )}
-
-                {playerSession.status === 'error' && (
-                  <p className={styles.notice} role="alert">
-                    {playerSession.error}
-                  </p>
-                )}
-              </aside>
-
-              {stage === 'setup' && (
-                <div className={styles.arenaCenter}>
-                  <span className={styles.bigGlyph}>∑</span>
-
-                  <h2>Gotowy na trening?</h2>
-
-                  <p>
-                    Wybierz działania, poziom trudności
-                    i czas treningu.
-                  </p>
-
-                  <button
-                    className={styles.primary}
-                    disabled={
-                      !selected.length ||
-                      loading ||
-                      playerSession.status !== 'ready'
-                    }
-                    onClick={start}
-                  >
-                    {loading ? 'Ładowanie...' : 'Start'}
-                    <span>→</span>
-                  </button>
-
-                  {error && (
-                    <small role="alert">{error}</small>
-                  )}
-                </div>
-              )}
-
-              {active && (
-                <div className={styles.arenaCenter}>
-                  <span className={styles.eyebrow}>
-                    POZOSTAŁY CZAS: {formatTime(remaining)}
-                  </span>
-
-                  <div className={styles.equation}>
-                    {formatQuestion(question)}{' '}
-                    <span className={styles.accent}>= ?</span>
-                  </div>
-
-                  <form
-                    className={styles.answerForm}
-                    onSubmit={submit}
-                  >
-                    <input
-                      ref={input}
-                      aria-label="Wynik działania"
-                      inputMode="numeric"
-                      autoComplete="off"
-                      placeholder="Twój wynik"
-                      value={answer}
-                      disabled={loading}
-                      onChange={(event) =>
-                        setAnswer(event.target.value)
-                      }
-                    />
-
-                    <button
-                      type="submit"
-                      disabled={!answer.trim() || loading}
-                    >
-                      {loading
-                        ? 'Sprawdzanie...'
-                        : 'Sprawdź ↗'}
-                    </button>
-                  </form>
-
-                  <small role="status">
-                    {error || 'ENTER ↵ ABY ZATWIERDZIĆ'}
-                  </small>
-                </div>
-              )}
-
-              {stage === 'result' && (
-                <div className={styles.arenaCenter}>
-                  <span className={styles.eyebrow}>
-                    TRENING UKOŃCZONY
-                  </span>
-
-                  <h2>Sesja zakończona.</h2>
-
-                  <div className={styles.finalScore}>
-                    {correct}<span> pkt</span>
-                  </div>
-
-                  <p>
-                    {correct} poprawnych odpowiedzi
-                    na {totalAttempts} prób
-                  </p>
-
-                  {loading && (
-                    <small role="status">
-                      Pobieranie wyniku...
-                    </small>
-                  )}
-
-                  {error && (
-                    <small role="alert">{error}</small>
-                  )}
-
-                  {error && training && (
-                    <button
-                      className={styles.secondary}
-                      disabled={loading}
-                      onClick={() =>
-                        void finish(training, runId.current)
-                      }
-                    >
-                      Pobierz wynik ponownie
-                    </button>
-                  )}
-
-                  <button
-                    className={styles.primary}
-                    disabled={loading}
-                    onClick={start}
-                  >
-                    Jeszcze raz ↗
-                  </button>
-                </div>
-              )}
-
-              <div className={styles.progress}>
-                <div>
-                  <span>POSTĘP CZASU</span>
-                  <span>{progress}%</span>
-                </div>
-
-                <div className={styles.track}>
-                  <div style={{ width: `${progress}%` }} />
-                </div>
-              </div>
-
-              <aside className={styles.stats}>
-                <div className={styles.panelTitle}>
-                  <h2>Na żywo</h2>
-                </div>
-
-                {[
-                  ['CZAS', formatTime(elapsed)],
-                  ['POPRAWNE', String(correct)],
-                  ['BŁĘDNE', String(incorrect)],
-                  ['SERIA', String(streak)],
-                  ['SKUTECZNOŚĆ', `${accuracy}%`],
-                ].map(([name, value]) => (
-                  <div className={styles.stat} key={name}>
-                    <span>{name}</span>
-                    <strong>{value}</strong>
-                  </div>
-                ))}
-              </aside>
-            </section>
+          {view === "training" && (
+            <TrainingView
+              {...{ playerSession, isCompact, go }}
+              session={session}
+            />
           )}
         </main>
       </div>

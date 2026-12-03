@@ -17,6 +17,20 @@ export function logout() {
     });
 }
 
+export function register(email, nickname, password) {
+    return apiRequest('/auth/register', {
+        method: 'POST',
+        body: { email, nickname, password },
+    });
+}
+
+export function login(email, password) {
+    return apiRequest('/auth/login', {
+        method: 'POST',
+        body: { email, password },
+    });
+}
+
 let sessionPromise = null;
 
 export function ensurePlayerSession() {

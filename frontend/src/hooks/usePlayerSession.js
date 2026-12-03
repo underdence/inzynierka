@@ -9,6 +9,12 @@ export function usePlayerSession() {
         error: null,
     });
 
+    const setPlayer = (player) => setSession({
+        status: 'ready',
+        player,
+        error: null,
+    });
+
     useEffect(() => {
         let active = true;
 
@@ -40,5 +46,5 @@ export function usePlayerSession() {
         };
     }, []);
 
-    return session;
+    return { ...session, setPlayer };
 }
