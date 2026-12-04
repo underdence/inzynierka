@@ -19,6 +19,8 @@ import {
   RoomJoinError,
   type RoomJoinErrorCode,
 } from '../rooms/room-join-error';
+import { Room } from '../rooms/room';
+import { RoomSnapshot } from '../rooms/room-snapshot';
 
 @WebSocketGateway({
   namespace: '/realtime',
@@ -259,7 +261,7 @@ export class RealtimeGateway
 
       return {
         ok: true,
-        room,
+        room: this.broadcastRoomState(client, room),
       };
     } catch (error: unknown) {
       if (error instanceof UnauthorizedException) {
@@ -320,7 +322,7 @@ export class RealtimeGateway
 
       return {
         ok: true,
-        room,
+        room: this.broadcastRoomState(client, room),
       };
     } catch (error: unknown) {
       if (error instanceof UnauthorizedException) {
@@ -368,5 +370,13 @@ export class RealtimeGateway
     };
 
     return messages[code];
+  }
+
+  private broadcastRoomState(client: Socket, room: Room): RoomSnapshot {
+    const snapshot = this.roomsService.getRoomSnapshot(room);
+
+    client.nsp.to(`room:${room.id}`).emit('room:state', snapshot);
+
+    return snapshot;
   }
 }

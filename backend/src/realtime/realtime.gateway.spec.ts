@@ -21,6 +21,8 @@ describe('RealtimeGateway - room:create', () => {
 
   const resolve = jest.fn();
   const join = jest.fn();
+  const emit = jest.fn();
+  const to = jest.fn();
 
   const client = {
     id: 'socket-1',
@@ -30,6 +32,9 @@ describe('RealtimeGateway - room:create', () => {
       },
     },
     join,
+    nsp: {
+      to,
+    },
   } as unknown as Socket;
 
   beforeEach(() => {
@@ -37,6 +42,7 @@ describe('RealtimeGateway - room:create', () => {
 
     resolve.mockResolvedValue(player);
     join.mockResolvedValue(undefined);
+    to.mockReturnValue({ emit });
 
     store = new RoomStoreService();
     roomsService = new RoomsService(store);
@@ -76,6 +82,19 @@ describe('RealtimeGateway - room:create', () => {
 
     expect(room).toBeDefined();
     expect(join).toHaveBeenCalledWith(`room:${room!.id}`);
+
+    expect(to).toHaveBeenCalledWith(`room:${room!.id}`);
+    expect(emit).toHaveBeenCalledTimes(1);
+    expect(emit).toHaveBeenCalledWith(
+      'room:state',
+      expect.objectContaining({
+        id: room!.id,
+        hostId: player.id,
+        status: RoomStatus.WAITING,
+        canStart: false,
+        players: room!.players,
+      }),
+    );
   });
 
   it('should reject an unauthorized player', async () => {
@@ -92,6 +111,7 @@ describe('RealtimeGateway - room:create', () => {
 
     expect(join).not.toHaveBeenCalled();
     expect(store.getOccupiedCodes().size).toBe(0);
+    expect(emit).not.toHaveBeenCalled();
   });
 
   it('should handle room creation errors', async () => {
@@ -110,6 +130,7 @@ describe('RealtimeGateway - room:create', () => {
 
     expect(join).not.toHaveBeenCalled();
     expect(store.getOccupiedCodes().size).toBe(0);
+    expect(emit).not.toHaveBeenCalled();
   });
 
   it('should remove the room when joining fails', async () => {
@@ -126,6 +147,7 @@ describe('RealtimeGateway - room:create', () => {
 
     expect(join).toHaveBeenCalledTimes(1);
     expect(store.getOccupiedCodes().size).toBe(0);
+    expect(emit).not.toHaveBeenCalled();
   });
 
   describe('RealtimeGateway - room:join', () => {
@@ -146,6 +168,8 @@ describe('RealtimeGateway - room:create', () => {
 
     const resolve = jest.fn();
     const join = jest.fn();
+    const emit = jest.fn();
+    const to = jest.fn();
 
     const client = {
       id: 'socket-2',
@@ -155,6 +179,9 @@ describe('RealtimeGateway - room:create', () => {
         },
       },
       join,
+      nsp: {
+        to,
+      },
     } as unknown as Socket;
 
     beforeEach(() => {
@@ -162,6 +189,7 @@ describe('RealtimeGateway - room:create', () => {
 
       resolve.mockResolvedValue(guest);
       join.mockResolvedValue(undefined);
+      to.mockReturnValue({ emit });
 
       store = new RoomStoreService();
       roomsService = new RoomsService(store);
@@ -199,6 +227,19 @@ describe('RealtimeGateway - room:create', () => {
       });
 
       expect(join).toHaveBeenCalledWith(`room:${room.id}`);
+
+      expect(to).toHaveBeenCalledWith(`room:${room.id}`);
+      expect(emit).toHaveBeenCalledTimes(1);
+      expect(emit).toHaveBeenCalledWith(
+        'room:state',
+        expect.objectContaining({
+          id: room.id,
+          hostId: host.id,
+          status: RoomStatus.WAITING,
+          canStart: false,
+          players: room.players,
+        }),
+      );
     });
 
     it('should reject an unauthorized player', async () => {
@@ -217,6 +258,7 @@ describe('RealtimeGateway - room:create', () => {
 
       expect(join).not.toHaveBeenCalled();
       expect(room.players).toHaveLength(1);
+      expect(emit).not.toHaveBeenCalled();
     });
 
     it.each([null, undefined, {}, { code: 123 }, 'ABC234', { code: 'ABC' }])(
@@ -230,6 +272,7 @@ describe('RealtimeGateway - room:create', () => {
         });
 
         expect(join).not.toHaveBeenCalled();
+        expect(emit).not.toHaveBeenCalled();
       },
     );
 
@@ -244,6 +287,7 @@ describe('RealtimeGateway - room:create', () => {
       });
 
       expect(join).not.toHaveBeenCalled();
+      expect(emit).not.toHaveBeenCalled();
     });
 
     it('should reject joining a full room', async () => {
@@ -265,6 +309,7 @@ describe('RealtimeGateway - room:create', () => {
 
       expect(room.players).toHaveLength(2);
       expect(join).not.toHaveBeenCalled();
+      expect(emit).not.toHaveBeenCalled();
     });
 
     it('should reject joining the same room twice', async () => {
@@ -283,6 +328,7 @@ describe('RealtimeGateway - room:create', () => {
 
       expect(room.players).toHaveLength(2);
       expect(join).not.toHaveBeenCalled();
+      expect(emit).not.toHaveBeenCalled();
     });
 
     it('should rollback the guest when joining fails', async () => {
@@ -302,6 +348,7 @@ describe('RealtimeGateway - room:create', () => {
       expect(join).toHaveBeenCalledTimes(1);
       expect(store.get(room.code)?.players).toHaveLength(1);
       expect(room.players[0]?.id).toBe(host.id);
+      expect(emit).not.toHaveBeenCalled();
     });
   });
 });

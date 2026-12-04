@@ -20,6 +20,67 @@ describe('Rooms (e2e)', () => {
   const sockets = new Set<Socket>();
   const guestTokenHashes = new Set<string>();
 
+  it('synchronizes the room state between both players', async () => {
+    const host = createSocket(await createGuest());
+    const guest = createSocket(await createGuest());
+
+    await Promise.all([connect(host), connect(guest)]);
+
+    const createdStatePromise = waitForRoomState(host);
+
+    const [created, createdState] = await Promise.all([
+      host.timeout(3000).emitWithAck('room:create') as Promise<{
+        ok: boolean;
+        room: {
+          id: string;
+          code: string;
+          hostId: string;
+        };
+      }>,
+      createdStatePromise,
+    ]);
+
+    expect(created.ok).toBe(true);
+    expect(createdState).toEqual(created.room);
+
+    const hostStatePromise = waitForRoomState(host);
+    const guestStatePromise = waitForRoomState(guest);
+
+    const [joined, hostState, guestState] = await Promise.all([
+      guest.timeout(3000).emitWithAck('room:join', {
+        code: created.room.code,
+      }) as Promise<{ ok: boolean; room: unknown }>,
+      hostStatePromise,
+      guestStatePromise,
+    ]);
+
+    expect(joined.ok).toBe(true);
+
+    expect(hostState).toEqual(guestState);
+    expect(hostState).toEqual(joined.room);
+
+    expect(hostState).toMatchObject({
+      id: created.room.id,
+      code: created.room.code,
+      status: 'WAITING',
+      hostId: created.room.hostId,
+      canStart: false,
+      players: [
+        {
+          id: created.room.hostId,
+          role: 'HOST',
+          isReady: false,
+          isConnected: true,
+        },
+        {
+          role: 'GUEST',
+          isReady: false,
+          isConnected: true,
+        },
+      ],
+    });
+  });
+
   beforeAll(async () => {
     const moduleFixture = await Test.createTestingModule({
       imports: [AppModule],
@@ -124,6 +185,22 @@ describe('Rooms (e2e)', () => {
     });
   }
 
+  function waitForRoomState(socket: Socket): Promise<unknown> {
+    return new Promise((resolve, reject) => {
+      const timeout = setTimeout(() => {
+        socket.off('room:state', handler);
+        reject(new Error('Room state timeout'));
+      }, 3000);
+
+      function handler(snapshot: unknown): void {
+        clearTimeout(timeout);
+        resolve(snapshot);
+      }
+
+      socket.once('room:state', handler);
+    });
+  }
+
   it('creates a room for an authenticated guest', async () => {
     const cookie = await createGuest();
     const socket = createSocket(cookie);
@@ -149,8 +226,8 @@ describe('Rooms (e2e)', () => {
             isConnected: true,
           },
         ],
-        createdAt: expect.any(Number),
-        lastActivityAt: expect.any(Number),
+        hostId: expect.any(String),
+        canStart: false,
       },
     });
   });

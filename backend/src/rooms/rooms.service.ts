@@ -6,11 +6,14 @@ import { RoomStatus } from './room-status';
 import { RoomRole } from './room-role';
 import { RoomJoinError } from './room-join-error';
 import { canJoinRoom } from './room-capacity';
+import { RoomSnapshot } from './room-snapshot';
 import {
   MAX_ROOM_PLAYERS,
   ROOM_CODE_LENGTH,
   ROOM_CODE_ALPHABET,
 } from './room.constants';
+import { error } from 'node:console';
+import { connected } from 'node:process';
 
 @Injectable()
 export class RoomsService {
@@ -95,5 +98,22 @@ export class RoomsService {
 
   deleteRoom(code: string): boolean {
     return this.roomStore.delete(code);
+  }
+
+  getRoomSnapshot(room: Room): RoomSnapshot {
+    const host = room.players.find((player) => player.role === RoomRole.HOST);
+
+    if (!host) {
+      throw new Error('Host was not found.');
+    }
+
+    return {
+      id: room.id,
+      code: room.code,
+      status: room.status,
+      players: room.players.map((player) => ({ ...player })),
+      hostId: host.id,
+      canStart: room.status === RoomStatus.READY,
+    };
   }
 }
