@@ -648,3 +648,56 @@ unieważnienie sesji oraz cofnięcie zapisu w przypadku błędu.
 Tworzenie pokoju nie obejmuje jeszcze dołączania drugiego gracza,
 synchronizacji lobby, obsługi rozłączeń ani zabezpieczenia przed
 wielokrotnym tworzeniem pokojów przez tego samego gracza.
+
+## Dołączanie do pokoju
+
+Backend obsługuje zdarzenie `room:join` w namespace `/realtime`.
+
+Dołączenie wymaga ważnej sesji użytkownika lub gościa.
+Klient przesyła obiekt zawierający pole `code`.
+Tożsamość uczestnika jest ustalana na podstawie sesji.
+
+### Reguły dołączania
+
+- Kod jest normalizowany do wielkich liter i pozbawiany skrajnych spacji.
+- Nowy uczestnik może dołączyć wyłącznie do pokoju w stanie WAITING.
+- Pokój może zawierać maksymalnie dwóch graczy.
+- Ten sam gracz nie może zostać dodany ponownie.
+- Drugi uczestnik otrzymuje rolę GUEST oraz początkowe wartości isReady: false i isConnected: true.
+
+Sprawdzenie dostępności miejsca i dodanie uczestnika odbywają się synchronicznie, co zabezpiecza przed równoczesnym zajęciem ostatniego miejsca w obrębie pojedynczego procesu backendu.
+
+### Komunikacja Socket.IO
+
+Po poprawnym dołączeniu połączenie uczestnika zostaje przypisane do kanału `room:<id>`.
+
+Poprawna odpowiedź zawiera `{ ok: true, room }`.
+
+Jeżeli dołączenie do kanału Socket.IO zakończy się błędem, dodany uczestnik jest usuwany z pokoju.
+
+### Obsługa błędów
+
+- INVALID_ROOM_CODE — nieprawidłowy kod lub payload.
+- ROOM_NOT_FOUND — pokój nie istnieje, wygasł lub został zamknięty.
+- ROOM_FULL — brak wolnego miejsca.
+- ROOM_NOT_JOINABLE — niedozwolony stan pokoju.
+- ALREADY_IN_ROOM — gracz jest już uczestnikiem pokoju.
+- UNAUTHORIZED — brak ważnej sesji.
+- INTERNAL_ERROR — nie udało się dołączyć do pokoju.
+
+### Testy
+
+Dołączanie do pokojów obejmuje 35 nowych testów:
+- 18 testów jednostkowych RoomsService;
+- 12 testów jednostkowych RealtimeGateway;
+- 5 testów E2E wykorzystujących rzeczywiste połączenia Socket.IO.
+
+Testy sprawdzają walidację, autoryzację, limit uczestników, duplikaty, cofnięcie dołączenia oraz równoczesne próby zajęcia ostatniego miejsca.
+
+Limiter żądań jest zastępowany wyłącznie w zestawie testów E2E pokojów.
+
+### Ograniczenia
+
+Dołączanie nie obejmuje jeszcze synchronizacji lobby ani przywracania rozłączonego uczestnika.
+
+Cofnięcie dołączenia usuwa uczestnika, ale nie przywraca poprzedniego czasu ostatniej aktywności pokoju.

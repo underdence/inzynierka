@@ -9,6 +9,7 @@ import { AppModule } from '../src/app.module';
 import { configureApp } from '../src/configure-app';
 import { PrismaService } from '../src/prisma/prisma.service.js';
 import { ConfigService } from '@nestjs/config';
+import { ThrottlerGuard } from '@nestjs/throttler';
 
 describe('Rooms (e2e)', () => {
   let app: INestApplication<App>;
@@ -22,7 +23,10 @@ describe('Rooms (e2e)', () => {
   beforeAll(async () => {
     const moduleFixture = await Test.createTestingModule({
       imports: [AppModule],
-    }).compile();
+    })
+      .overrideGuard(ThrottlerGuard)
+      .useValue({ canActivate: () => true })
+      .compile();
 
     app = moduleFixture.createNestApplication();
 
@@ -178,6 +182,150 @@ describe('Rooms (e2e)', () => {
       error: {
         code: 'UNAUTHORIZED',
       },
+    });
+  });
+
+  async function createHostRoom() {
+    const cookie = await createGuest();
+    const socket = createSocket(cookie);
+
+    await connect(socket);
+
+    const result = (await socket.timeout(3000).emitWithAck('room:create')) as {
+      ok: boolean;
+      room: {
+        id: string;
+        code: string;
+      };
+    };
+
+    expect(result.ok).toBe(true);
+
+    return result.room;
+  }
+
+  describe('room:join', () => {
+    it('joins a second player to a room', async () => {
+      const room = await createHostRoom();
+      const socket = createSocket(await createGuest());
+
+      await connect(socket);
+
+      const result: unknown = await socket
+        .timeout(3000)
+        .emitWithAck('room:join', { code: room.code });
+
+      expect(result).toMatchObject({
+        ok: true,
+        room: {
+          id: room.id,
+          code: room.code,
+          status: 'WAITING',
+          players: [
+            { role: 'HOST' },
+            {
+              role: 'GUEST',
+              isReady: false,
+              isConnected: true,
+            },
+          ],
+        },
+      });
+    });
+
+    it('rejects an invalid room code', async () => {
+      const socket = createSocket(await createGuest());
+
+      await connect(socket);
+
+      const result: unknown = await socket
+        .timeout(3000)
+        .emitWithAck('room:join', { code: 'ABC' });
+
+      expect(result).toMatchObject({
+        ok: false,
+        error: { code: 'INVALID_ROOM_CODE' },
+      });
+    });
+
+    it('rejects repeated joining by the same player', async () => {
+      const room = await createHostRoom();
+      const socket = createSocket(await createGuest());
+
+      await connect(socket);
+
+      const first: unknown = await socket
+        .timeout(3000)
+        .emitWithAck('room:join', { code: room.code });
+
+      expect(first).toMatchObject({ ok: true });
+
+      const second: unknown = await socket
+        .timeout(3000)
+        .emitWithAck('room:join', { code: room.code });
+
+      expect(second).toMatchObject({
+        ok: false,
+        error: { code: 'ALREADY_IN_ROOM' },
+      });
+    });
+
+    it('allows only one of two concurrent join attempts', async () => {
+      const room = await createHostRoom();
+
+      const first = createSocket(await createGuest());
+      const second = createSocket(await createGuest());
+
+      await Promise.all([connect(first), connect(second)]);
+
+      const results: unknown[] = await Promise.all([
+        first.timeout(3000).emitWithAck('room:join', { code: room.code }),
+        second.timeout(3000).emitWithAck('room:join', { code: room.code }),
+      ]);
+
+      expect(results).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            ok: true,
+            room: expect.objectContaining({
+              id: room.id,
+              players: [
+                expect.objectContaining({ role: 'HOST' }),
+                expect.objectContaining({ role: 'GUEST' }),
+              ],
+            }),
+          }),
+          expect.objectContaining({
+            ok: false,
+            error: expect.objectContaining({
+              code: 'ROOM_FULL',
+            }),
+          }),
+        ]),
+      );
+    });
+
+    it('rejects joining after logout', async () => {
+      const room = await createHostRoom();
+      const cookie = await createGuest();
+      const socket = createSocket(cookie);
+
+      await connect(socket);
+
+      await request(app.getHttpServer())
+        .post('/auth/logout')
+        .set('Origin', origin)
+        .set('Cookie', cookie)
+        .expect(204);
+
+      const result: unknown = await socket
+        .timeout(3000)
+        .emitWithAck('room:join', { code: room.code });
+
+      expect(result).toMatchObject({
+        ok: false,
+        error: { code: 'UNAUTHORIZED' },
+      });
     });
   });
 });

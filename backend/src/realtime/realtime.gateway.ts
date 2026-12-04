@@ -3,6 +3,7 @@ import {
   ConnectedSocket,
   SubscribeMessage,
   WebSocketGateway,
+  MessageBody,
 } from '@nestjs/websockets';
 import type {
   OnGatewayConnection,
@@ -14,6 +15,10 @@ import { ConfigService } from '@nestjs/config';
 import { parse } from 'cookie';
 import { PlayerIdentityService } from '../auth/player-identity.service';
 import { RoomsService } from '../rooms/rooms.service';
+import {
+  RoomJoinError,
+  type RoomJoinErrorCode,
+} from '../rooms/room-join-error';
 
 @WebSocketGateway({
   namespace: '/realtime',
@@ -280,5 +285,88 @@ export class RealtimeGateway
         },
       };
     }
+  }
+
+  @SubscribeMessage('room:join')
+  async handleRoomJoin(
+    @ConnectedSocket() client: Socket,
+    @MessageBody() payload: unknown,
+  ) {
+    const cookies = parse(client.handshake.headers.cookie ?? '');
+
+    try {
+      const player = await this.playerIdentityService.resolve(
+        cookies.math_duel_session,
+        cookies.math_duel_guest,
+      );
+
+      if (
+        typeof payload !== 'object' ||
+        payload === null ||
+        !('code' in payload) ||
+        typeof payload.code !== 'string'
+      ) {
+        throw new RoomJoinError('INVALID_ROOM_CODE');
+      }
+
+      const room = this.roomsService.joinRoom(payload.code, player);
+
+      try {
+        await client.join(`room:${room.id}`);
+      } catch (error: unknown) {
+        this.roomsService.rollbackJoin(room.code, player.id);
+        throw error;
+      }
+
+      return {
+        ok: true,
+        room,
+      };
+    } catch (error: unknown) {
+      if (error instanceof UnauthorizedException) {
+        return {
+          ok: false,
+          error: {
+            code: 'UNAUTHORIZED',
+            message: 'Sesja wygasła lub została unieważniona.',
+          },
+        };
+      }
+
+      if (error instanceof RoomJoinError) {
+        return {
+          ok: false,
+          error: {
+            code: error.code,
+            message: this.getRoomJoinErrorMessage(error.code),
+          },
+        };
+      }
+
+      this.logger.error(
+        'Błąd obsługi room:join.',
+        error instanceof Error ? error.stack : undefined,
+      );
+
+      return {
+        ok: false,
+        error: {
+          code: 'INTERNAL_ERROR',
+          message: 'Nie udało się dołączyć do pokoju.',
+        },
+      };
+    }
+  }
+
+  private getRoomJoinErrorMessage(code: RoomJoinErrorCode): string {
+    const messages: Record<RoomJoinErrorCode, string> = {
+      INVALID_ROOM_CODE: 'Nieprawidłowy kod pokoju.',
+      ROOM_NOT_FOUND: 'Pokój nie istnieje lub wygasł.',
+      ROOM_FULL: 'Pokój jest pełny.',
+      ROOM_NOT_JOINABLE: '	Nie można dołączyć do pokoju.',
+      ALREADY_IN_ROOM: 'Jesteś już uczestnikiem tego pokoju.',
+    };
+
+    return messages[code];
   }
 }
