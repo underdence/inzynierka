@@ -226,4 +226,82 @@ describe('RoomsService', () => {
       expect(room.players[0]?.role).toBe(RoomRole.HOST);
     });
   });
+
+  describe('getRoomSnapshot', () => {
+    const guest = {
+      id: 'player-2',
+      nickname: 'Guest',
+    };
+
+    it('should return the correct room snapshot', () => {
+      const room = service.createRoom(player);
+      service.joinRoom(room.code, guest);
+
+      const snapshot = service.getRoomSnapshot(room);
+
+      expect(snapshot).toEqual({
+        id: room.id,
+        code: room.code,
+        status: RoomStatus.WAITING,
+        players: room.players,
+        hostId: player.id,
+        canStart: false,
+      });
+    });
+
+    it('should identify the host regardless of player order', () => {
+      const room = service.createRoom(player);
+      service.joinRoom(room.code, guest);
+
+      room.players.reverse();
+
+      const snapshot = service.getRoomSnapshot(room);
+
+      expect(snapshot.hostId).toBe(player.id);
+    });
+
+    it.each([
+      [RoomStatus.WAITING, false],
+      [RoomStatus.READY, true],
+      [RoomStatus.PLAYING, false],
+      [RoomStatus.FINISHED, false],
+      [RoomStatus.CLOSED, false],
+    ])('should set canStart for %s status', (status, expected) => {
+      const room = service.createRoom(player);
+      service.joinRoom(room.code, guest);
+
+      room.players.forEach((member) => {
+        member.isReady = true;
+      });
+
+      room.status = status;
+
+      const snapshot = service.getRoomSnapshot(room);
+
+      expect(snapshot.canStart).toBe(expected);
+    });
+
+    it('should create an independent copy of players', () => {
+      const room = service.createRoom(player);
+      const snapshot = service.getRoomSnapshot(room);
+
+      expect(snapshot.players).not.toBe(room.players);
+      expect(snapshot.players[0]).not.toBe(room.players[0]);
+
+      room.players[0]!.isReady = true;
+      service.joinRoom(room.code, guest);
+
+      expect(snapshot.players[0]?.isReady).toBe(false);
+      expect(snapshot.players).toHaveLength(1);
+    });
+
+    it('should throw an error when the host is missing', () => {
+      const room = service.createRoom(player);
+      room.players = [];
+
+      expect(() => service.getRoomSnapshot(room)).toThrow(
+        'Host was not found.',
+      );
+    });
+  });
 });

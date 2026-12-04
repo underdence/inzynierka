@@ -701,3 +701,58 @@ Limiter żądań jest zastępowany wyłącznie w zestawie testów E2E pokojów.
 Dołączanie nie obejmuje jeszcze synchronizacji lobby ani przywracania rozłączonego uczestnika.
 
 Cofnięcie dołączenia usuwa uczestnika, ale nie przywraca poprzedniego czasu ostatniej aktywności pokoju.
+
+
+## Synchronizacja stanu lobby
+
+Backend rozsyła aktualny snapshot pokoju przez zdarzenie
+`room:state` w namespace `/realtime`.
+
+### Snapshot pokoju
+
+Publiczny stan pokoju jest reprezentowany przez interfejs
+RoomSnapshot i zawiera:
+
+- id — identyfikator pokoju;
+- code — kod zaproszenia;
+- status — aktualny stan pokoju;
+- players — listę uczestników wraz z rolami, gotowością i stanem połączenia;
+- hostId — identyfikator gospodarza;
+- canStart — informację o gotowości pokoju do rozpoczęcia gry.
+
+Snapshot zawiera niezależną kopię tablicy uczestników i ich obiektów.
+Wewnętrzne znaczniki czasu pokoju nie są udostępniane klientom.
+
+### Komunikacja Socket.IO
+
+Po poprawnym wykonaniu room:create lub room:join backend rozsyła
+snapshot do wszystkich połączeń należących do kanału `room:<id>`.
+
+Potwierdzenie operacji `{ ok: true, room }` zawiera ten sam snapshot,
+który jest rozsyłany uczestnikom.
+
+Nieudane operacje nie powodują rozsyłania stanu pokoju.
+
+### Uprawnienia gospodarza
+
+Rozpoczęcie pojedynku jest przewidziane wyłącznie dla gospodarza
+pokoju w stanie READY.
+
+Pole canStart określa gotowość pokoju, a nie indywidualne
+uprawnienia odbiorcy.
+
+### Testy
+
+Dodano 9 testów jednostkowych snapshotu oraz 1 test E2E
+synchronizacji pomiędzy dwoma klientami Socket.IO.
+
+Rozszerzono istniejące testy gatewaya o sprawdzanie kanału,
+zawartości zdarzenia oraz braku emisji przy nieudanych operacjach.
+
+### Ograniczenia
+
+Synchronizacja opuszczenia pokoju i rozłączenia uczestników
+zostanie podłączona podczas implementacji obsługi wyjścia.
+
+Zmiana gotowości uczestników i serwerowa weryfikacja uprawnień
+do rozpoczęcia pojedynku nie są jeszcze zaimplementowane.
