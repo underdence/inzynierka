@@ -4,6 +4,13 @@ import { randomUUID } from 'node:crypto';
 import { Room } from './room';
 import { RoomStatus } from './room-status';
 import { RoomRole } from './room-role';
+import { RoomJoinError } from './room-join-error';
+import { canJoinRoom } from './room-capacity';
+import {
+  MAX_ROOM_PLAYERS,
+  ROOM_CODE_LENGTH,
+  ROOM_CODE_ALPHABET,
+} from './room.constants';
 
 @Injectable()
 export class RoomsService {
@@ -31,6 +38,59 @@ export class RoomsService {
     this.roomStore.add(room);
 
     return room;
+  }
+
+  joinRoom(code: string, player: { id: string; nickname: string }): Room {
+    const normalizedCode = code.trim().toUpperCase();
+
+    if (
+      normalizedCode.length !== ROOM_CODE_LENGTH ||
+      [...normalizedCode].some((char) => !ROOM_CODE_ALPHABET.includes(char))
+    ) {
+      throw new RoomJoinError('INVALID_ROOM_CODE');
+    }
+
+    const room = this.roomStore.get(normalizedCode);
+
+    if (!room) {
+      throw new RoomJoinError('ROOM_NOT_FOUND');
+    }
+
+    if (room.players.some((member) => member.id === player.id)) {
+      throw new RoomJoinError('ALREADY_IN_ROOM');
+    }
+
+    if (room.players.length >= MAX_ROOM_PLAYERS) {
+      throw new RoomJoinError('ROOM_FULL');
+    }
+
+    if (!canJoinRoom(room)) {
+      throw new RoomJoinError('ROOM_NOT_JOINABLE');
+    }
+
+    room.players.push({
+      id: player.id,
+      nickname: player.nickname,
+      role: RoomRole.GUEST,
+      isReady: false,
+      isConnected: true,
+    });
+
+    room.lastActivityAt = Date.now();
+
+    return room;
+  }
+
+  rollbackJoin(code: string, playerId: string): void {
+    const room = this.roomStore.get(code);
+
+    if (!room) {
+      return;
+    }
+
+    room.players = room.players.filter(
+      (player) => !(player.id === playerId && player.role === RoomRole.GUEST),
+    );
   }
 
   deleteRoom(code: string): boolean {
