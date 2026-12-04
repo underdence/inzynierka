@@ -13,6 +13,7 @@ import type { Namespace, Socket } from 'socket.io';
 import { ConfigService } from '@nestjs/config';
 import { parse } from 'cookie';
 import { PlayerIdentityService } from '../auth/player-identity.service';
+import { RoomsService } from '../rooms/rooms.service';
 
 @WebSocketGateway({
   namespace: '/realtime',
@@ -26,6 +27,7 @@ export class RealtimeGateway
   constructor(
     private readonly config: ConfigService,
     private readonly playerIdentityService: PlayerIdentityService,
+    private readonly roomsService: RoomsService,
   ) {}
 
   afterInit(namespace: Namespace): void {
@@ -227,6 +229,54 @@ export class RealtimeGateway
         error: {
           code: 'INTERNAL_ERROR',
           message: 'Nie udało się wysłać wiadomości.',
+        },
+      };
+    }
+  }
+
+  @SubscribeMessage('room:create')
+  async handleRoomCreate(@ConnectedSocket() client: Socket) {
+    const cookies = parse(client.handshake.headers.cookie ?? '');
+
+    try {
+      const player = await this.playerIdentityService.resolve(
+        cookies.math_duel_session,
+        cookies.math_duel_guest,
+      );
+
+      const room = this.roomsService.createRoom(player);
+      try {
+        await client.join(`room:${room.id}`);
+      } catch (error: unknown) {
+        this.roomsService.deleteRoom(room.code);
+        throw error;
+      }
+
+      return {
+        ok: true,
+        room,
+      };
+    } catch (error: unknown) {
+      if (error instanceof UnauthorizedException) {
+        return {
+          ok: false,
+          error: {
+            code: 'UNAUTHORIZED',
+            message: 'Sesja wygasła lub została unieważniona.',
+          },
+        };
+      }
+
+      this.logger.error(
+        'Błąd obsługi room:create.',
+        error instanceof Error ? error.stack : undefined,
+      );
+
+      return {
+        ok: false,
+        error: {
+          code: 'INTERNAL_ERROR',
+          message: 'Nie udało się utworzyć pokoju.',
         },
       };
     }

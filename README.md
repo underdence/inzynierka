@@ -592,3 +592,59 @@ czyszczenia w tle.
 
 Wygenerowanie kodu nie oznacza jego rezerwacji.
 Kod zostaje zajęty po dodaniu pokoju do magazynu.
+
+## Tworzenie pokoju
+
+Backend obsługuje zdarzenie `room:create` w namespace `/realtime`.
+
+Utworzenie pokoju wymaga ważnej sesji użytkownika lub gościa.
+Tożsamość gracza jest ustalana na podstawie ciasteczek sesyjnych
+i ponownie weryfikowana podczas obsługi zdarzenia.
+
+### Tworzenie i stan początkowy
+
+RoomsService odpowiada za logikę tworzenia pokojów,
+a RoomStoreService za ich przechowywanie.
+
+Nowy pokój otrzymuje:
+- unikalny identyfikator UUID;
+- sześci znakowy kod zaproszenia;
+- status WAITING;
+- jednego uczestnika z rolą HOST;
+- czas utworzenia i ostatniej aktywności.
+
+Gospodarz ma początkowo isReady: false oraz isConnected: true.
+
+### Komunikacja Socket.IO
+
+Po utworzeniu pokoju połączenie gospodarza dołącza do kanału
+`room:<id>`, gdzie id jest identyfikatorem UUID pokoju.
+
+Zdarzenie nie wymaga przesyłania danych gracza przez klienta.
+
+Poprawna odpowiedź zawiera `{ ok: true, room }`.
+
+### Obsługa błędów
+
+- UNAUTHORIZED — brak ważnej sesji gracza.
+- INTERNAL_ERROR — nie udało się utworzyć pokoju.
+
+Jeżeli dołączenie do kanału Socket.IO zgłosi błąd,
+utworzony pokój jest usuwany z magazynu.
+
+### Testy
+
+Tworzenie pokojów obejmuje 14 nowych testów:
+- 7 testów jednostkowych RoomsService;
+- 4 testy jednostkowe RealtimeGateway;
+- 3 testy E2E wykorzystujące rzeczywiste połączenie Socket.IO.
+
+Testy sprawdzają stan początkowy, przypisanie gospodarza,
+unikalność kodów i identyfikatorów, zapis pokoju, autoryzację,
+unieważnienie sesji oraz cofnięcie zapisu w przypadku błędu.
+
+### Ograniczenia
+
+Tworzenie pokoju nie obejmuje jeszcze dołączania drugiego gracza,
+synchronizacji lobby, obsługi rozłączeń ani zabezpieczenia przed
+wielokrotnym tworzeniem pokojów przez tego samego gracza.
