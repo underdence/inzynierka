@@ -587,8 +587,6 @@ przechowywanie pokojów i ich wygasanie.
 ### Ograniczenia
 
 Restart backendu usuwa wszystkie pokoje z pamięci.
-Wygasłe pokoje są usuwane na żądanie, bez okresowego
-czyszczenia w tle.
 
 Wygenerowanie kodu nie oznacza jego rezerwacji.
 Kod zostaje zajęty po dodaniu pokoju do magazynu.
@@ -645,9 +643,10 @@ unieważnienie sesji oraz cofnięcie zapisu w przypadku błędu.
 
 ### Ograniczenia
 
-Tworzenie pokoju nie obejmuje jeszcze dołączania drugiego gracza,
-synchronizacji lobby, obsługi rozłączeń ani zabezpieczenia przed
-wielokrotnym tworzeniem pokojów przez tego samego gracza.
+Tworzenie pokoju obejmuje zabezpieczenie przed wielokrotnym
+tworzeniem pokojów przez to samo połączenie Socket.IO.
+Nie obejmuje jeszcze ograniczenia liczby pokojów tworzonych przez
+tego samego gracza za pomocą różnych połączeń.
 
 ## Dołączanie do pokoju
 
@@ -698,7 +697,7 @@ Limiter żądań jest zastępowany wyłącznie w zestawie testów E2E pokojów.
 
 ### Ograniczenia
 
-Dołączanie nie obejmuje jeszcze synchronizacji lobby ani przywracania rozłączonego uczestnika.
+Dołączanie nie obejmuje jeszcze przywracania rozłączonego uczestnika.
 
 Cofnięcie dołączenia usuwa uczestnika, ale nie przywraca poprzedniego czasu ostatniej aktywności pokoju.
 
@@ -751,8 +750,81 @@ zawartości zdarzenia oraz braku emisji przy nieudanych operacjach.
 
 ### Ograniczenia
 
-Synchronizacja opuszczenia pokoju i rozłączenia uczestników
-zostanie podłączona podczas implementacji obsługi wyjścia.
-
 Zmiana gotowości uczestników i serwerowa weryfikacja uprawnień
 do rozpoczęcia pojedynku nie są jeszcze zaimplementowane.
+
+## Opuszczanie i wygasanie pokojów
+
+Backend obsługuje zdarzenie `room:leave` w namespace `/realtime`
+oraz automatyczne rozłączenie uczestnika.
+
+Opuszczenie pokoju wymaga ważnej sesji użytkownika lub gościa.
+Klient przesyła obiekt zawierający pole `code`.
+
+### Reguły opuszczania pokoju
+
+- Opuszczenie pokoju przez GUEST usuwa uczestnika, przywraca stan WAITING i resetuje gotowość gospodarza.
+- Opuszczenie pokoju przez HOST zamyka pokój i usuwa go z pamięci backendu.
+- Jawne opuszczenie pokoju w stanie PLAYING nie jest dozwolone.
+- Poprawna odpowiedź zawiera `{ ok: true }`.
+
+### Obsługa rozłączenia
+
+Rozłączenie uczestnika powoduje ustawienie isConnected i isReady
+na false, bez usuwania jego miejsca w pokoju.
+
+Pokój w stanie READY wraca do stanu WAITING.
+Rozłączenie podczas trwającej rozgrywki nie zmienia stanu PLAYING.
+
+### Automatyczne wygasanie
+
+Wygasłe pokoje są oznaczane jako CLOSED i usuwane z pamięci.
+Informacje o usuniętych pokojach są przechowywane w kolejce
+do momentu wyczyszczenia powiązanych kanałów Socket.IO.
+
+Czyszczenie odbywa się co 60 sekund oraz przed operacjami
+tworzenia, dołączania i opuszczania pokoju.
+
+Limit nieaktywności wynosi 30 minut.
+Pokoje w stanie PLAYING nie podlegają wygasaniu.
+
+Timer jest zatrzymywany podczas zamykania modułu.
+
+### Komunikacja Socket.IO
+
+Backend rozsyła aktualny snapshot przez zdarzenie `room:state`
+po opuszczeniu pokoju, rozłączeniu uczestnika lub wygaśnięciu pokoju.
+
+Zamknięcie pokoju powoduje również opróżnienie kanału `room:<id>`
+oraz usunięcie powiązań połączeń z pokojem.
+
+### Zabezpieczenia
+
+- Jedno połączenie Socket.IO może należeć do jednego pokoju pojedynku.
+- Równoczesne operacje na pokoju wykonywane przez to samo połączenie są blokowane.
+- Rozłączenie podczas tworzenia lub dołączania powoduje cofnięcie operacji.
+- Identyfikator UUID zabezpiecza przed modyfikacją niewłaściwego pokoju po ponownym wykorzystaniu kodu.
+- Błąd opuszczania kanału powoduje wymuszone rozłączenie klienta i usunięcie powiązania.
+
+### Obsługa błędów
+
+- ROOM_LEAVE_FAILED — nie udało się opuścić pokoju.
+- ROOM_OPERATION_PENDING — operacja na pokoju jest już wykonywana.
+- CLIENT_DISCONNECTED — połączenie zostało przerwane.
+- ALREADY_IN_ROOM — połączenie należy już do pokoju.
+
+### Testy
+
+Dodano 55 testów jednostkowych RoomsService i RealtimeGateway.
+
+Testy obejmują opuszczanie pokojów, rozłączenia, wygasanie,
+czyszczenie kanałów, zarządzanie timerem, równoczesne operacje
+oraz zabezpieczenia operacji asynchronicznych.
+
+### Ograniczenia
+
+Automatyczne przywracanie rozłączonego uczestnika nie jest jeszcze
+zaimplementowane.
+
+Obsługa przerwania trwającej rozgrywki zostanie zaimplementowana
+na etapie obsługi pojedynków.

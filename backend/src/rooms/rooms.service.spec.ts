@@ -91,6 +91,16 @@ describe('RoomsService', () => {
   it('should return false when deleting a nonexistent room', () => {
     expect(service.deleteRoom('ABC234')).toBe(false);
   });
+
+  it('should not delete a room when roomId does not match', () => {
+    const room = service.createRoom(player);
+
+    const result = service.deleteRoom(room.code, 'different-room-id');
+
+    expect(result).toBe(false);
+    expect(store.get(room.code)).toBeDefined();
+  });
+
   describe('joinRoom', () => {
     const guest = {
       id: 'player-2',
@@ -217,6 +227,17 @@ describe('RoomsService', () => {
       expect(room.players[0]?.id).toBe(player.id);
     });
 
+    it('should not rollback GUEST when roomId does not match', () => {
+      const room = service.createRoom(player);
+
+      service.joinRoom(room.code, guest);
+
+      service.rollbackJoin(room.code, guest.id, 'different-room-id');
+
+      expect(room.players).toHaveLength(2);
+      expect(room.players.some((player) => player.id === guest.id)).toBe(true);
+    });
+
     it('should not remove the host during rollback', () => {
       const room = service.createRoom(player);
 
@@ -302,6 +323,220 @@ describe('RoomsService', () => {
       expect(() => service.getRoomSnapshot(room)).toThrow(
         'Host was not found.',
       );
+    });
+  });
+
+  describe('leaveRoom', () => {
+    const guest = {
+      id: 'player-2',
+      nickname: 'Guest',
+    };
+
+    it('should close and delete the room when HOST leaves', () => {
+      const room = service.createRoom(player);
+      service.joinRoom(room.code, guest);
+
+      const result = service.leaveRoom(room.code, player.id);
+
+      expect(result?.status).toBe(RoomStatus.CLOSED);
+      expect(store.get(room.code)).toBeUndefined();
+    });
+
+    it('should delete the room when the only player leaves', () => {
+      const room = service.createRoom(player);
+
+      service.leaveRoom(room.code, player.id);
+
+      expect(store.get(room.code)).toBeUndefined();
+    });
+
+    it('should remove GUEST and keep HOST in the room', () => {
+      const room = service.createRoom(player);
+      service.joinRoom(room.code, guest);
+
+      const result = service.leaveRoom(room.code, guest.id);
+
+      expect(result?.players).toHaveLength(1);
+      expect(result?.players[0]?.id).toBe(player.id);
+      expect(result?.status).toBe(RoomStatus.WAITING);
+      expect(store.get(room.code)).toBe(room);
+    });
+
+    it('should reset HOST readiness when GUEST leaves', () => {
+      const room = service.createRoom(player);
+      service.joinRoom(room.code, guest);
+
+      room.players.forEach((member) => {
+        member.isReady = true;
+      });
+
+      room.status = RoomStatus.READY;
+
+      const result = service.leaveRoom(room.code, guest.id);
+
+      expect(result?.players[0]?.isReady).toBe(false);
+      expect(result?.status).toBe(RoomStatus.WAITING);
+    });
+
+    it('should update lastActivityAt when GUEST leaves', () => {
+      const clock = jest.spyOn(Date, 'now');
+      clock.mockReturnValue(1000);
+
+      const room = service.createRoom(player);
+      service.joinRoom(room.code, guest);
+
+      clock.mockReturnValue(2000);
+
+      const result = service.leaveRoom(room.code, guest.id);
+
+      expect(result?.lastActivityAt).toBe(2000);
+    });
+
+    it('should return undefined for a nonexistent room', () => {
+      expect(service.leaveRoom('ABC234', player.id)).toBeUndefined();
+    });
+
+    it('should reject a player who is not in the room', () => {
+      const room = service.createRoom(player);
+
+      expect(service.leaveRoom(room.code, 'unknown-player')).toBeUndefined();
+
+      expect(room.players).toHaveLength(1);
+      expect(store.get(room.code)).toBe(room);
+    });
+
+    it('should reject leaving a room in PLAYING status', () => {
+      const room = service.createRoom(player);
+      service.joinRoom(room.code, guest);
+
+      room.status = RoomStatus.PLAYING;
+
+      expect(service.leaveRoom(room.code, player.id)).toBeUndefined();
+
+      expect(service.leaveRoom(room.code, guest.id)).toBeUndefined();
+
+      expect(room.status).toBe(RoomStatus.PLAYING);
+      expect(room.players).toHaveLength(2);
+      expect(store.get(room.code)).toBe(room);
+    });
+  });
+
+  describe('disconnectPlayer', () => {
+    const guest = {
+      id: 'player-2',
+      nickname: 'Guest',
+    };
+
+    it('should mark the player as disconnected', () => {
+      const room = service.createRoom(player);
+
+      const result = service.disconnectPlayer(room.code, player.id);
+
+      expect(result?.players[0]?.isConnected).toBe(false);
+      expect(result?.players[0]?.isReady).toBe(false);
+    });
+
+    it('should keep both players after disconnecting GUEST', () => {
+      const room = service.createRoom(player);
+      service.joinRoom(room.code, guest);
+
+      const result = service.disconnectPlayer(room.code, guest.id);
+
+      expect(result?.players).toHaveLength(2);
+      expect(result?.players[0]?.isConnected).toBe(true);
+      expect(result?.players[1]?.isConnected).toBe(false);
+      expect(store.get(room.code)).toBe(room);
+    });
+
+    it('should keep the room when HOST disconnects', () => {
+      const room = service.createRoom(player);
+
+      service.disconnectPlayer(room.code, player.id);
+
+      expect(store.get(room.code)).toBe(room);
+      expect(room.players[0]?.role).toBe(RoomRole.HOST);
+      expect(room.status).toBe(RoomStatus.WAITING);
+    });
+
+    it('should change READY status to WAITING', () => {
+      const room = service.createRoom(player);
+      service.joinRoom(room.code, guest);
+
+      room.players.forEach((member) => {
+        member.isReady = true;
+      });
+
+      room.status = RoomStatus.READY;
+
+      const result = service.disconnectPlayer(room.code, guest.id);
+
+      expect(result?.status).toBe(RoomStatus.WAITING);
+      expect(result?.players[1]?.isReady).toBe(false);
+    });
+
+    it('should preserve PLAYING status', () => {
+      const room = service.createRoom(player);
+      service.joinRoom(room.code, guest);
+
+      room.status = RoomStatus.PLAYING;
+
+      const result = service.disconnectPlayer(room.code, guest.id);
+
+      expect(result?.status).toBe(RoomStatus.PLAYING);
+      expect(result?.players[1]?.isConnected).toBe(false);
+    });
+
+    it('should update the last activity timestamp', () => {
+      const clock = jest.spyOn(Date, 'now');
+      clock.mockReturnValue(1000);
+
+      const room = service.createRoom(player);
+
+      clock.mockReturnValue(2000);
+
+      const result = service.disconnectPlayer(room.code, player.id);
+
+      expect(result?.lastActivityAt).toBe(2000);
+    });
+
+    it('should return undefined for a nonexistent room', () => {
+      expect(service.disconnectPlayer('ABC234', player.id)).toBeUndefined();
+    });
+
+    it('should reject a player outside the room', () => {
+      const room = service.createRoom(player);
+
+      expect(service.disconnectPlayer(room.code, guest.id)).toBeUndefined();
+
+      expect(room.players[0]?.isConnected).toBe(true);
+    });
+
+    it('should ignore repeated disconnections', () => {
+      const clock = jest.spyOn(Date, 'now');
+      clock.mockReturnValue(1000);
+
+      const room = service.createRoom(player);
+
+      service.disconnectPlayer(room.code, player.id);
+
+      clock.mockReturnValue(2000);
+
+      expect(service.disconnectPlayer(room.code, player.id)).toBeUndefined();
+
+      expect(room.lastActivityAt).toBe(1000);
+    });
+
+    it('should preserve the room when both players disconnect', () => {
+      const room = service.createRoom(player);
+      service.joinRoom(room.code, guest);
+
+      service.disconnectPlayer(room.code, player.id);
+      service.disconnectPlayer(room.code, guest.id);
+
+      expect(room.players).toHaveLength(2);
+      expect(room.players.every((member) => !member.isConnected)).toBe(true);
+
+      expect(store.get(room.code)).toBe(room);
     });
   });
 });

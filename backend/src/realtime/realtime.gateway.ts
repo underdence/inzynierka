@@ -1,4 +1,8 @@
-import { Logger, UnauthorizedException } from '@nestjs/common';
+import {
+  Logger,
+  UnauthorizedException,
+  type OnModuleDestroy,
+} from '@nestjs/common';
 import {
   ConnectedSocket,
   SubscribeMessage,
@@ -21,15 +25,26 @@ import {
 } from '../rooms/room-join-error';
 import { Room } from '../rooms/room';
 import { RoomSnapshot } from '../rooms/room-snapshot';
+import { RoomStatus } from '../rooms/room-status';
 
 @WebSocketGateway({
   namespace: '/realtime',
 })
 export class RealtimeGateway
-  implements OnGatewayInit, OnGatewayConnection, OnGatewayDisconnect
+  implements
+    OnGatewayInit,
+    OnGatewayConnection,
+    OnGatewayDisconnect,
+    OnModuleDestroy
 {
   private readonly logger = new Logger(RealtimeGateway.name);
   private readonly diagnosticRoom = 'diagnostic:socket-spike';
+  private readonly roomConnections = new Map<
+    string,
+    { playerId: string; roomCode: string; roomId: string }
+  >();
+  private readonly pendingRoomOperations = new Set<string>();
+  private cleanupTimer?: ReturnType<typeof setInterval>;
 
   constructor(
     private readonly config: ConfigService,
@@ -73,6 +88,10 @@ export class RealtimeGateway
           },
         );
     });
+
+    this.cleanupTimer = setInterval(() => {
+      this.cleanupExpiredRooms(namespace);
+    }, 60_000);
   }
 
   handleConnection(client: Socket): void {
@@ -81,6 +100,26 @@ export class RealtimeGateway
 
   handleDisconnect(client: Socket): void {
     this.logger.log(`Rozłączono klienta: ${client.id}`);
+
+    const connection = this.roomConnections.get(client.id);
+
+    if (!connection) {
+      return;
+    }
+
+    this.roomConnections.delete(client.id);
+
+    const room = this.roomsService.disconnectPlayer(
+      connection.roomCode,
+      connection.playerId,
+      connection.roomId,
+    );
+
+    if (!room) {
+      return;
+    }
+
+    this.broadcastRoomState(client, room);
   }
 
   @SubscribeMessage('connection:check')
@@ -245,19 +284,64 @@ export class RealtimeGateway
   async handleRoomCreate(@ConnectedSocket() client: Socket) {
     const cookies = parse(client.handshake.headers.cookie ?? '');
 
+    if (this.pendingRoomOperations.has(client.id)) {
+      return {
+        ok: false,
+        error: {
+          code: 'ROOM_OPERATION_PENDING',
+          message: 'Operacja na pokoju jest już wykonywana.',
+        },
+      };
+    }
+
+    this.pendingRoomOperations.add(client.id);
+
     try {
       const player = await this.playerIdentityService.resolve(
         cookies.math_duel_session,
         cookies.math_duel_guest,
       );
 
+      if (!client.connected) {
+        return {
+          ok: false,
+          error: {
+            code: 'CLIENT_DISCONNECTED',
+            message: 'Połączenie zostało przerwane.',
+          },
+        };
+      }
+
+      this.cleanupExpiredRooms(client.nsp);
+
+      if (this.roomConnections.has(client.id)) {
+        return {
+          ok: false,
+          error: {
+            code: 'ALREADY_IN_ROOM',
+            message: 'Najpierw opuść obecny pokój.',
+          },
+        };
+      }
+
       const room = this.roomsService.createRoom(player);
+
       try {
         await client.join(`room:${room.id}`);
+
+        if (!client.connected) {
+          throw new Error('Client disconnected during room operation.');
+        }
       } catch (error: unknown) {
-        this.roomsService.deleteRoom(room.code);
+        this.roomsService.deleteRoom(room.code, room.id);
         throw error;
       }
+
+      this.roomConnections.set(client.id, {
+        playerId: player.id,
+        roomCode: room.code,
+        roomId: room.id,
+      });
 
       return {
         ok: true,
@@ -286,6 +370,8 @@ export class RealtimeGateway
           message: 'Nie udało się utworzyć pokoju.',
         },
       };
+    } finally {
+      this.pendingRoomOperations.delete(client.id);
     }
   }
 
@@ -296,11 +382,45 @@ export class RealtimeGateway
   ) {
     const cookies = parse(client.handshake.headers.cookie ?? '');
 
+    if (this.pendingRoomOperations.has(client.id)) {
+      return {
+        ok: false,
+        error: {
+          code: 'ROOM_OPERATION_PENDING',
+          message: 'Operacja na pokoju jest już wykonywana.',
+        },
+      };
+    }
+
+    this.pendingRoomOperations.add(client.id);
+
     try {
       const player = await this.playerIdentityService.resolve(
         cookies.math_duel_session,
         cookies.math_duel_guest,
       );
+
+      if (!client.connected) {
+        return {
+          ok: false,
+          error: {
+            code: 'CLIENT_DISCONNECTED',
+            message: 'Połączenie zostało przerwane.',
+          },
+        };
+      }
+
+      this.cleanupExpiredRooms(client.nsp);
+
+      if (this.roomConnections.has(client.id)) {
+        return {
+          ok: false,
+          error: {
+            code: 'ALREADY_IN_ROOM',
+            message: 'Najpierw opuść obecny pokój.',
+          },
+        };
+      }
 
       if (
         typeof payload !== 'object' ||
@@ -315,10 +435,21 @@ export class RealtimeGateway
 
       try {
         await client.join(`room:${room.id}`);
+
+        if (!client.connected || room.status === RoomStatus.CLOSED) {
+          await client.leave(`room:${room.id}`);
+          throw new Error('Room is no longer available.');
+        }
       } catch (error: unknown) {
-        this.roomsService.rollbackJoin(room.code, player.id);
+        this.roomsService.rollbackJoin(room.code, player.id, room.id);
         throw error;
       }
+
+      this.roomConnections.set(client.id, {
+        playerId: player.id,
+        roomCode: room.code,
+        roomId: room.id,
+      });
 
       return {
         ok: true,
@@ -357,6 +488,153 @@ export class RealtimeGateway
           message: 'Nie udało się dołączyć do pokoju.',
         },
       };
+    } finally {
+      this.pendingRoomOperations.delete(client.id);
+    }
+  }
+
+  @SubscribeMessage('room:leave')
+  async handleRoomLeave(
+    @ConnectedSocket() client: Socket,
+    @MessageBody() payload: unknown,
+  ) {
+    const cookies = parse(client.handshake.headers.cookie ?? '');
+
+    if (this.pendingRoomOperations.has(client.id)) {
+      return {
+        ok: false,
+        error: {
+          code: 'ROOM_OPERATION_PENDING',
+          message: 'Operacja na pokoju jest już wykonywana.',
+        },
+      };
+    }
+
+    this.pendingRoomOperations.add(client.id);
+
+    try {
+      const player = await this.playerIdentityService.resolve(
+        cookies.math_duel_session,
+        cookies.math_duel_guest,
+      );
+
+      if (!client.connected) {
+        return {
+          ok: false,
+          error: {
+            code: 'CLIENT_DISCONNECTED',
+            message: 'Połączenie zostało przerwane.',
+          },
+        };
+      }
+
+      this.cleanupExpiredRooms(client.nsp);
+
+      if (
+        typeof payload !== 'object' ||
+        payload === null ||
+        !('code' in payload) ||
+        typeof payload.code !== 'string'
+      ) {
+        throw new RoomJoinError('INVALID_ROOM_CODE');
+      }
+
+      const code = payload.code.trim().toUpperCase();
+      const connection = this.roomConnections.get(client.id);
+
+      if (
+        !connection ||
+        connection.roomCode !== code ||
+        connection.playerId !== player.id
+      ) {
+        return {
+          ok: false,
+          error: {
+            code: 'ROOM_LEAVE_FAILED',
+            message: 'Nie udało się opuścić pokoju.',
+          },
+        };
+      }
+
+      const room = this.roomsService.leaveRoom(
+        code,
+        player.id,
+        connection.roomId,
+      );
+
+      if (!room) {
+        return {
+          ok: false,
+          error: {
+            code: 'ROOM_LEAVE_FAILED',
+            message: 'Nie udało się opuścić pokoju.',
+          },
+        };
+      }
+
+      if (room.status === RoomStatus.CLOSED) {
+        this.broadcastRoomState(client, room);
+
+        client.nsp.in(`room:${room.id}`).socketsLeave(`room:${room.id}`);
+
+        for (const [socketId, connection] of this.roomConnections) {
+          if (connection.roomId === room.id) {
+            this.roomConnections.delete(socketId);
+          }
+        }
+      } else {
+        try {
+          await client.leave(`room:${room.id}`);
+        } catch (error: unknown) {
+          client.disconnect(true);
+          throw error;
+        } finally {
+          this.roomConnections.delete(client.id);
+
+          if (!this.isRoomClosed(room)) {
+            this.broadcastRoomState(client, room);
+          }
+        }
+      }
+
+      return {
+        ok: true,
+      };
+    } catch (error: unknown) {
+      if (error instanceof UnauthorizedException) {
+        return {
+          ok: false,
+          error: {
+            code: 'UNAUTHORIZED',
+            message: 'Sesja wygasła lub została unieważniona.',
+          },
+        };
+      }
+
+      if (error instanceof RoomJoinError) {
+        return {
+          ok: false,
+          error: {
+            code: error.code,
+            message: this.getRoomJoinErrorMessage(error.code),
+          },
+        };
+      }
+
+      this.logger.error(
+        'Błąd obsługi room:leave.',
+        error instanceof Error ? error.stack : undefined,
+      );
+
+      return {
+        ok: false,
+        error: {
+          code: 'INTERNAL_ERROR',
+          message: 'Nie udało się opuścić pokoju.',
+        },
+      };
+    } finally {
+      this.pendingRoomOperations.delete(client.id);
     }
   }
 
@@ -378,5 +656,34 @@ export class RealtimeGateway
     client.nsp.to(`room:${room.id}`).emit('room:state', snapshot);
 
     return snapshot;
+  }
+
+  private cleanupExpiredRooms(namespace: Namespace): void {
+    const expiredRooms = this.roomsService.collectExpiredRooms();
+
+    for (const room of expiredRooms) {
+      namespace
+        .to(`room:${room.id}`)
+        .emit('room:state', this.roomsService.getRoomSnapshot(room));
+
+      namespace.in(`room:${room.id}`).socketsLeave(`room:${room.id}`);
+
+      for (const [socketId, connection] of this.roomConnections) {
+        if (connection.roomId === room.id) {
+          this.roomConnections.delete(socketId);
+        }
+      }
+    }
+  }
+
+  onModuleDestroy(): void {
+    if (this.cleanupTimer !== undefined) {
+      clearInterval(this.cleanupTimer);
+      this.cleanupTimer = undefined;
+    }
+  }
+
+  private isRoomClosed(room: Room): boolean {
+    return room.status === RoomStatus.CLOSED;
   }
 }
