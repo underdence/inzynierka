@@ -12,8 +12,6 @@ import {
   ROOM_CODE_LENGTH,
   ROOM_CODE_ALPHABET,
 } from './room.constants';
-import { error } from 'node:console';
-import { connected } from 'node:process';
 
 @Injectable()
 export class RoomsService {
@@ -48,7 +46,9 @@ export class RoomsService {
 
     if (
       normalizedCode.length !== ROOM_CODE_LENGTH ||
-      [...normalizedCode].some((char) => !ROOM_CODE_ALPHABET.includes(char))
+      normalizedCode
+        .split('')
+        .some((char) => !ROOM_CODE_ALPHABET.includes(char))
     ) {
       throw new RoomJoinError('INVALID_ROOM_CODE');
     }
@@ -84,10 +84,10 @@ export class RoomsService {
     return room;
   }
 
-  rollbackJoin(code: string, playerId: string): void {
+  rollbackJoin(code: string, playerId: string, roomId?: string): void {
     const room = this.roomStore.get(code);
 
-    if (!room) {
+    if (!room || (roomId !== undefined && room.id !== roomId)) {
       return;
     }
 
@@ -96,7 +96,13 @@ export class RoomsService {
     );
   }
 
-  deleteRoom(code: string): boolean {
+  deleteRoom(code: string, roomId?: string): boolean {
+    const room = this.roomStore.get(code);
+
+    if (!room || (roomId !== undefined && room.id !== roomId)) {
+      return false;
+    }
+
     return this.roomStore.delete(code);
   }
 
@@ -115,5 +121,73 @@ export class RoomsService {
       hostId: host.id,
       canStart: room.status === RoomStatus.READY,
     };
+  }
+
+  leaveRoom(code: string, playerId: string, roomId?: string): Room | undefined {
+    const room = this.roomStore.get(code);
+    if (!room || (roomId !== undefined && room.id !== roomId)) {
+      return undefined;
+    }
+
+    const player = room.players.find((player) => player.id === playerId);
+
+    if (!player || room.status === RoomStatus.PLAYING) {
+      return undefined;
+    }
+
+    if (player.role === RoomRole.HOST) {
+      room.status = RoomStatus.CLOSED;
+      this.roomStore.delete(room.code);
+
+      return room;
+    }
+
+    if (player.role === RoomRole.GUEST) {
+      room.status = RoomStatus.WAITING;
+      room.players = room.players.filter((player) => player.id !== playerId);
+      const host = room.players.find((player) => player.role === RoomRole.HOST);
+      if (host) {
+        host.isReady = false;
+      }
+      room.lastActivityAt = Date.now();
+
+      return room;
+    }
+
+    return undefined;
+  }
+
+  disconnectPlayer(
+    code: string,
+    playerId: string,
+    roomId?: string,
+  ): Room | undefined {
+    const room = this.roomStore.get(code);
+
+    if (!room || (roomId !== undefined && room.id !== roomId)) {
+      return undefined;
+    }
+    const player = room.players.find((player) => player.id === playerId);
+
+    if (!player || !player.isConnected) {
+      return undefined;
+    }
+
+    player.isConnected = false;
+    player.isReady = false;
+
+    if (room.status === RoomStatus.READY) {
+      room.status = RoomStatus.WAITING;
+    }
+
+    room.lastActivityAt = Date.now();
+
+    return room;
+  }
+
+  collectExpiredRooms(): Room[] {
+    this.roomStore.removeExpiredRooms();
+
+    return this.roomStore.drainExpiredRooms();
   }
 }

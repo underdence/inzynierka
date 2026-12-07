@@ -1,6 +1,6 @@
 import { UnauthorizedException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import type { Socket } from 'socket.io';
+import type { Namespace, Socket } from 'socket.io';
 import { RealtimeGateway } from './realtime.gateway';
 import { PlayerIdentityService } from '../auth/player-identity.service';
 import { RoomsService } from '../rooms/rooms.service';
@@ -26,6 +26,7 @@ describe('RealtimeGateway - room:create', () => {
 
   const client = {
     id: 'socket-1',
+    connected: true,
     handshake: {
       headers: {
         cookie: 'math_duel_guest=test-token',
@@ -173,6 +174,7 @@ describe('RealtimeGateway - room:create', () => {
 
     const client = {
       id: 'socket-2',
+      connected: true,
       handshake: {
         headers: {
           cookie: 'math_duel_guest=guest-token',
@@ -349,6 +351,560 @@ describe('RealtimeGateway - room:create', () => {
       expect(store.get(room.code)?.players).toHaveLength(1);
       expect(room.players[0]?.id).toBe(host.id);
       expect(emit).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('RealtimeGateway - room:leave', () => {
+    let gateway: RealtimeGateway;
+    let roomsService: RoomsService;
+    let store: RoomStoreService;
+
+    const host = {
+      type: 'guest' as const,
+      id: 'player-1',
+      nickname: 'Host',
+    };
+
+    const guest = {
+      type: 'guest' as const,
+      id: 'player-2',
+      nickname: 'Guest',
+    };
+
+    const resolve = jest.fn();
+    const leave = jest.fn();
+    join.mockResolvedValue(undefined);
+    const emit = jest.fn();
+    const to = jest.fn();
+    const socketsLeave = jest.fn();
+    const inRoom = jest.fn();
+    const disconnect = jest.fn();
+
+    const client = {
+      id: 'socket-2',
+      connected: true,
+      disconnect,
+      handshake: {
+        headers: {
+          cookie: 'math_duel_guest=test-token',
+        },
+      },
+      join,
+      leave,
+      nsp: {
+        to,
+        in: inRoom,
+      },
+    } as unknown as Socket;
+
+    beforeEach(() => {
+      resolve.mockResolvedValue(guest);
+      join.mockResolvedValue(undefined);
+      leave.mockResolvedValue(undefined);
+      to.mockReturnValue({ emit });
+      inRoom.mockReturnValue({ socketsLeave });
+
+      store = new RoomStoreService();
+      roomsService = new RoomsService(store);
+
+      gateway = new RealtimeGateway(
+        new ConfigService(),
+        { resolve } as unknown as PlayerIdentityService,
+        roomsService,
+      );
+    });
+
+    afterEach(() => {
+      jest.restoreAllMocks();
+    });
+
+    it('should remove GUEST and broadcast the updated room', async () => {
+      const room = roomsService.createRoom(host);
+
+      await gateway.handleRoomJoin(client, { code: room.code });
+
+      emit.mockClear();
+
+      const result = await gateway.handleRoomLeave(client, {
+        code: room.code,
+      });
+
+      expect(result).toEqual({ ok: true });
+      expect(leave).toHaveBeenCalledWith(`room:${room.id}`);
+      expect(to).toHaveBeenCalledWith(`room:${room.id}`);
+
+      expect(emit).toHaveBeenCalledWith(
+        'room:state',
+        expect.objectContaining({
+          status: RoomStatus.WAITING,
+          players: room.players,
+          canStart: false,
+        }),
+      );
+
+      expect(room.players).toHaveLength(1);
+      expect(room.players[0]?.id).toBe(host.id);
+      expect(socketsLeave).not.toHaveBeenCalled();
+
+      expect(leave.mock.invocationCallOrder[0]).toBeLessThan(
+        emit.mock.invocationCallOrder[0]!,
+      );
+    });
+
+    it('should close the room when HOST leaves', async () => {
+      resolve.mockResolvedValue(host);
+
+      await gateway.handleRoomCreate(client);
+
+      const [code] = store.getOccupiedCodes();
+      const room = store.get(code!)!;
+
+      roomsService.joinRoom(room.code, guest);
+
+      emit.mockClear();
+
+      const result = await gateway.handleRoomLeave(client, {
+        code: room.code,
+      });
+
+      expect(result).toEqual({ ok: true });
+      expect(store.get(room.code)).toBeUndefined();
+
+      expect(emit).toHaveBeenCalledWith(
+        'room:state',
+        expect.objectContaining({
+          status: RoomStatus.CLOSED,
+          canStart: false,
+        }),
+      );
+
+      expect(inRoom).toHaveBeenCalledWith(`room:${room.id}`);
+      expect(socketsLeave).toHaveBeenCalledWith(`room:${room.id}`);
+
+      expect(emit.mock.invocationCallOrder[0]).toBeLessThan(
+        socketsLeave.mock.invocationCallOrder[0]!,
+      );
+    });
+
+    it('should normalize the room code', async () => {
+      const room = roomsService.createRoom(host);
+
+      await gateway.handleRoomJoin(client, { code: room.code });
+
+      const result = await gateway.handleRoomLeave(client, {
+        code: ` ${room.code.toLowerCase()} `,
+      });
+
+      expect(result).toEqual({ ok: true });
+    });
+
+    it.each([null, undefined, {}, { code: 123 }, 'ABC234'])(
+      'should reject invalid payload: %p',
+      async (payload) => {
+        const result = await gateway.handleRoomLeave(client, payload);
+
+        expect(result).toMatchObject({
+          ok: false,
+          error: { code: 'INVALID_ROOM_CODE' },
+        });
+
+        expect(leave).not.toHaveBeenCalled();
+        expect(emit).not.toHaveBeenCalled();
+      },
+    );
+
+    it('should reject an unauthorized player', async () => {
+      resolve.mockRejectedValue(new UnauthorizedException());
+
+      const result = await gateway.handleRoomLeave(client, {
+        code: 'ABC234',
+      });
+
+      expect(result).toMatchObject({
+        ok: false,
+        error: { code: 'UNAUTHORIZED' },
+      });
+
+      expect(leave).not.toHaveBeenCalled();
+      expect(emit).not.toHaveBeenCalled();
+    });
+
+    it('should reject leaving a nonexistent room', async () => {
+      const result = await gateway.handleRoomLeave(client, {
+        code: 'ABC234',
+      });
+
+      expect(result).toMatchObject({
+        ok: false,
+        error: { code: 'ROOM_LEAVE_FAILED' },
+      });
+
+      expect(leave).not.toHaveBeenCalled();
+      expect(emit).not.toHaveBeenCalled();
+    });
+
+    it('should reject leaving by a player outside the room', async () => {
+      const room = roomsService.createRoom(host);
+
+      const result = await gateway.handleRoomLeave(client, {
+        code: room.code,
+      });
+
+      expect(result).toMatchObject({
+        ok: false,
+        error: { code: 'ROOM_LEAVE_FAILED' },
+      });
+
+      expect(room.players).toHaveLength(1);
+      expect(leave).not.toHaveBeenCalled();
+      expect(emit).not.toHaveBeenCalled();
+    });
+
+    it('should mark GUEST as disconnected', async () => {
+      const room = roomsService.createRoom(host);
+
+      await gateway.handleRoomJoin(client, { code: room.code });
+
+      emit.mockClear();
+
+      gateway.handleDisconnect(client);
+
+      const disconnectedGuest = room.players.find(
+        (player) => player.id === guest.id,
+      );
+
+      expect(disconnectedGuest?.isConnected).toBe(false);
+      expect(disconnectedGuest?.isReady).toBe(false);
+      expect(room.players).toHaveLength(2);
+      expect(store.get(room.code)).toBeDefined();
+
+      expect(emit).toHaveBeenCalledWith(
+        'room:state',
+        expect.objectContaining({
+          status: RoomStatus.WAITING,
+          canStart: false,
+          players: room.players,
+        }),
+      );
+    });
+
+    it('should ignore disconnect from a client outside a room', () => {
+      gateway.handleDisconnect(client);
+
+      expect(emit).not.toHaveBeenCalled();
+    });
+
+    it('should ignore repeated disconnect', async () => {
+      const room = roomsService.createRoom(host);
+
+      await gateway.handleRoomJoin(client, { code: room.code });
+
+      gateway.handleDisconnect(client);
+
+      emit.mockClear();
+
+      gateway.handleDisconnect(client);
+
+      expect(emit).not.toHaveBeenCalled();
+    });
+
+    it('should close an expired room and clean its socket channel', async () => {
+      const room = roomsService.createRoom(host);
+
+      await gateway.handleRoomJoin(client, { code: room.code });
+
+      room.lastActivityAt = Date.now() - 31 * 60 * 1000;
+
+      emit.mockClear();
+
+      const result = await gateway.handleRoomCreate(client);
+
+      expect(result).toMatchObject({ ok: true });
+      expect(store.get(room.code)).toBeUndefined();
+      expect(room.status).toBe(RoomStatus.CLOSED);
+
+      expect(emit).toHaveBeenCalledWith(
+        'room:state',
+        expect.objectContaining({
+          id: room.id,
+          status: RoomStatus.CLOSED,
+          canStart: false,
+        }),
+      );
+
+      expect(socketsLeave).toHaveBeenCalledWith(`room:${room.id}`);
+    });
+
+    it('should clean a room previously removed by the store', async () => {
+      const room = roomsService.createRoom(host);
+
+      await gateway.handleRoomJoin(client, { code: room.code });
+
+      room.lastActivityAt = Date.now() - 31 * 60 * 1000;
+
+      expect(store.get(room.code)).toBeUndefined();
+
+      emit.mockClear();
+
+      const result = await gateway.handleRoomCreate(client);
+
+      expect(result).toMatchObject({ ok: true });
+      expect(room.status).toBe(RoomStatus.CLOSED);
+      expect(socketsLeave).toHaveBeenCalledWith(`room:${room.id}`);
+    });
+
+    it('should not expire a room with an ongoing game', async () => {
+      const room = roomsService.createRoom(host);
+
+      await gateway.handleRoomJoin(client, { code: room.code });
+
+      room.status = RoomStatus.PLAYING;
+      room.lastActivityAt = Date.now() - 31 * 60 * 1000;
+
+      emit.mockClear();
+
+      const result = await gateway.handleRoomCreate(client);
+
+      expect(result).toMatchObject({
+        ok: false,
+        error: { code: 'ALREADY_IN_ROOM' },
+      });
+
+      expect(store.get(room.code)).toBeDefined();
+      expect(room.status).toBe(RoomStatus.PLAYING);
+      expect(socketsLeave).not.toHaveBeenCalled();
+      expect(emit).not.toHaveBeenCalled();
+    });
+
+    it('should automatically clean expired rooms every minute', async () => {
+      jest.useFakeTimers();
+
+      try {
+        const namespace = {
+          use: jest.fn(),
+          to,
+          in: inRoom,
+        } as unknown as Namespace;
+
+        jest
+          .spyOn(ConfigService.prototype, 'getOrThrow')
+          .mockReturnValue('http://localhost:5173');
+
+        const room = roomsService.createRoom(host);
+
+        await gateway.handleRoomJoin(client, { code: room.code });
+
+        room.lastActivityAt = Date.now() - 31 * 60 * 1000;
+
+        emit.mockClear();
+
+        gateway.afterInit(namespace);
+
+        jest.advanceTimersByTime(60_000);
+
+        expect(store.get(room.code)).toBeUndefined();
+        expect(room.status).toBe(RoomStatus.CLOSED);
+
+        expect(emit).toHaveBeenCalledWith(
+          'room:state',
+          expect.objectContaining({
+            id: room.id,
+            status: RoomStatus.CLOSED,
+          }),
+        );
+
+        expect(socketsLeave).toHaveBeenCalledWith(`room:${room.id}`);
+      } finally {
+        gateway.onModuleDestroy();
+        jest.useRealTimers();
+      }
+    });
+
+    it('should stop cleanup timer when module is destroyed', () => {
+      jest.useFakeTimers();
+
+      try {
+        const namespace = {
+          use: jest.fn(),
+          to,
+          in: inRoom,
+        } as unknown as Namespace;
+
+        jest
+          .spyOn(ConfigService.prototype, 'getOrThrow')
+          .mockReturnValue('http://localhost:5173');
+
+        const collect = jest.spyOn(roomsService, 'collectExpiredRooms');
+
+        gateway.afterInit(namespace);
+
+        jest.advanceTimersByTime(60_000);
+
+        expect(collect).toHaveBeenCalledTimes(1);
+
+        gateway.onModuleDestroy();
+
+        jest.advanceTimersByTime(120_000);
+
+        expect(collect).toHaveBeenCalledTimes(1);
+      } finally {
+        gateway.onModuleDestroy();
+        jest.useRealTimers();
+      }
+    });
+
+    it('should reject creating another room while already in a room', async () => {
+      const firstResult = await gateway.handleRoomCreate(client);
+
+      expect(firstResult).toMatchObject({ ok: true });
+
+      const result = await gateway.handleRoomCreate(client);
+
+      expect(result).toMatchObject({
+        ok: false,
+        error: { code: 'ALREADY_IN_ROOM' },
+      });
+
+      expect(store.getOccupiedCodes().size).toBe(1);
+    });
+
+    it('should reject joining another room while already in a room', async () => {
+      const room = roomsService.createRoom(host);
+
+      await gateway.handleRoomCreate(client);
+
+      const result = await gateway.handleRoomJoin(client, {
+        code: room.code,
+      });
+
+      expect(result).toMatchObject({
+        ok: false,
+        error: { code: 'ALREADY_IN_ROOM' },
+      });
+
+      expect(room.players).toHaveLength(1);
+    });
+
+    it('should reject concurrent room operations', async () => {
+      const firstOperation = gateway.handleRoomCreate(client);
+      const secondOperation = gateway.handleRoomCreate(client);
+
+      const [firstResult, secondResult] = await Promise.all([
+        firstOperation,
+        secondOperation,
+      ]);
+
+      expect(firstResult).toMatchObject({ ok: true });
+
+      expect(secondResult).toMatchObject({
+        ok: false,
+        error: { code: 'ROOM_OPERATION_PENDING' },
+      });
+
+      expect(store.getOccupiedCodes().size).toBe(1);
+    });
+
+    it('should reject room creation for a disconnected client', async () => {
+      client.connected = false;
+
+      try {
+        const result = await gateway.handleRoomCreate(client);
+
+        expect(result).toMatchObject({
+          ok: false,
+          error: { code: 'CLIENT_DISCONNECTED' },
+        });
+
+        expect(store.getOccupiedCodes().size).toBe(0);
+        expect(join).not.toHaveBeenCalled();
+      } finally {
+        client.connected = true;
+      }
+    });
+
+    it('should delete the room when client disconnects during creation', async () => {
+      join.mockImplementationOnce(() => {
+        client.connected = false;
+      });
+
+      try {
+        const result = await gateway.handleRoomCreate(client);
+
+        expect(result).toMatchObject({
+          ok: false,
+          error: { code: 'INTERNAL_ERROR' },
+        });
+
+        expect(store.getOccupiedCodes().size).toBe(0);
+        expect(emit).not.toHaveBeenCalled();
+      } finally {
+        client.connected = true;
+      }
+    });
+
+    it('should rollback GUEST when client disconnects during joining', async () => {
+      const room = roomsService.createRoom(host);
+
+      join.mockImplementationOnce(() => {
+        client.connected = false;
+      });
+
+      try {
+        const result = await gateway.handleRoomJoin(client, {
+          code: room.code,
+        });
+
+        expect(result).toMatchObject({
+          ok: false,
+          error: { code: 'INTERNAL_ERROR' },
+        });
+
+        expect(room.players).toHaveLength(1);
+        expect(room.players[0]?.id).toBe(host.id);
+        expect(store.get(room.code)).toBeDefined();
+        expect(emit).not.toHaveBeenCalled();
+        expect(leave).toHaveBeenCalledWith(`room:${room.id}`);
+      } finally {
+        client.connected = true;
+      }
+    });
+
+    it('should clean connection when leaving socket channel fails', async () => {
+      const room = roomsService.createRoom(host);
+
+      const joinResult = await gateway.handleRoomJoin(client, {
+        code: room.code,
+      });
+
+      expect(joinResult).toMatchObject({ ok: true });
+
+      leave.mockRejectedValueOnce(new Error('Leave failed'));
+      emit.mockClear();
+
+      const result = await gateway.handleRoomLeave(client, {
+        code: room.code,
+      });
+
+      expect(result).toMatchObject({
+        ok: false,
+        error: { code: 'INTERNAL_ERROR' },
+      });
+
+      expect(disconnect).toHaveBeenCalledWith(true);
+      expect(room.players).toHaveLength(1);
+      expect(room.players[0]?.id).toBe(host.id);
+
+      expect(emit).toHaveBeenCalledWith(
+        'room:state',
+        expect.objectContaining({
+          status: RoomStatus.WAITING,
+          canStart: false,
+        }),
+      );
+
+      const createResult = await gateway.handleRoomCreate(client);
+
+      expect(createResult).toMatchObject({ ok: true });
     });
   });
 });

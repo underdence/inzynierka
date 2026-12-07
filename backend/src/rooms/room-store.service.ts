@@ -2,10 +2,12 @@ import { Room } from './room';
 import { Injectable } from '@nestjs/common';
 import { generateUniqueRoomCode } from './room-code';
 import { isRoomExpired } from './room-expiration';
+import { RoomStatus } from './room-status';
 
 @Injectable()
 export class RoomStoreService {
   private readonly rooms = new Map<string, Room>();
+  private readonly expiredRooms: Room[] = [];
 
   hasCode(code: string): boolean {
     return this.get(code) !== undefined;
@@ -25,6 +27,8 @@ export class RoomStoreService {
       return undefined;
     }
     if (isRoomExpired(room, Date.now())) {
+      room.status = RoomStatus.CLOSED;
+      this.expiredRooms.push(room);
       this.delete(code);
       return undefined;
     }
@@ -49,8 +53,14 @@ export class RoomStoreService {
   removeExpiredRooms(now: number = Date.now()): void {
     for (const [code, room] of this.rooms) {
       if (isRoomExpired(room, now)) {
+        room.status = RoomStatus.CLOSED;
+        this.expiredRooms.push(room);
         this.delete(code);
       }
     }
+  }
+
+  drainExpiredRooms(): Room[] {
+    return this.expiredRooms.splice(0);
   }
 }
