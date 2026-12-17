@@ -39,13 +39,13 @@ export default function TrainingView({
   } = session;
   return (
     <section
-      className={`${styles.workspace} ${stage !== "setup" ? styles.workspaceFocused : ""}`}
+      className={`${styles.workspace} ${stage !== "setup" ? styles.workspaceFocused : ""} ${active ? styles.workspaceActive : ""}`}
     >
       {stage === "setup" && (
         <TrainingSettings {...{ session, playerSession }} />
       )}
 
-      {stage === "setup" && (
+      {stage === "setup" && !isCompact && (
         <div className={styles.arenaCenter}>
           <span className={styles.bigGlyph}>∑</span>
 

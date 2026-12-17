@@ -13,7 +13,7 @@
         : matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
       document.documentElement.dataset.theme = theme;
       document.querySelector('meta[name="theme-color"]').content =
-        theme === 'light' ? '#f2f5f0' : '#101211';
+        theme === 'light' ? '#e9e1d3' : '#101211';
     } catch {
       document.documentElement.dataset.theme = 'dark';
     }

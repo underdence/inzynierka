@@ -114,13 +114,6 @@ export default function AppHeader({
           <div
             className={styles.accountMenu}
             ref={accountMenu}
-            onPointerEnter={(event) => {
-              if (event.pointerType === "mouse") setAccountOpen(true);
-            }}
-            onPointerLeave={(event) => {
-              if (event.pointerType === "mouse") setAccountOpen(false);
-            }}
-            onFocus={() => setAccountOpen(true)}
             onBlur={(event) => {
               if (!event.currentTarget.contains(event.relatedTarget))
                 setAccountOpen(false);
@@ -131,14 +124,7 @@ export default function AppHeader({
               className={styles.accountTrigger}
               aria-expanded={accountOpen}
               aria-controls={accountOpen ? "account-options" : undefined}
-              onClick={(event) => {
-                if (
-                  event.detail === 0 ||
-                  event.nativeEvent.pointerType === "touch"
-                ) {
-                  setAccountOpen(true);
-                }
-              }}
+              onClick={() => setAccountOpen((wasOpen) => !wasOpen)}
             >
               <span className={styles.accountAvatar} aria-hidden="true">
                 {playerSession.player.nickname.slice(0, 1).toUpperCase()}

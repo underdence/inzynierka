@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { login, logout, register, createGuestSession } from "./api/auth";
 import { getTrainingHistory } from "./api/training";
 import { usePlayerSession } from "./hooks/usePlayerSession";
@@ -25,7 +25,7 @@ export default function App() {
     document.documentElement.dataset.theme = nextTheme;
     document
       .querySelector('meta[name="theme-color"]')
-      ?.setAttribute("content", nextTheme === "dark" ? "#101211" : "#f2f5f0");
+      ?.setAttribute("content", nextTheme === "dark" ? "#101211" : "#e9e1d3");
     try {
       localStorage.setItem("math-duel-theme", nextTheme);
     } catch {}
@@ -51,6 +51,11 @@ export default function App() {
 
   const session = useTraining(playerSession.status);
   const { stage, active, reset } = session;
+  const mainRef = useRef(null);
+
+  useLayoutEffect(() => {
+    mainRef.current?.scrollTo(0, 0);
+  }, [view, stage]);
 
   useEffect(() => {
     const query = window.matchMedia("(max-width: 760px)");
@@ -156,6 +161,7 @@ export default function App() {
         />
 
         <main
+          ref={mainRef}
           className={`${styles.main} ${view === "profile" ? styles.profileScroll : ""}`}
         >
           {view === "duel" && <DuelView go={go} />}

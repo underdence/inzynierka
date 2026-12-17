@@ -1214,8 +1214,8 @@ input:focus-visible {
     .chartBars { gap: 2px; }
     .chartCard { margin-bottom: 24px; }
     .historyList { padding-bottom: 50px; }
-    .historyItem { gap: 10px; }
-    .historyItem time { width: 100%; margin-left: 69px; }
+    .historyItem { flex-wrap: wrap; gap: 8px 10px; }
+    .historyItem time { width: 100%; margin-left: 0; }
 
     .shell,
     .frame {
@@ -1233,6 +1233,11 @@ input:focus-visible {
         height: 75px;
         padding: 0 20px;
         gap: 8px;
+    }
+
+    .headerActions,
+    .accountMenu {
+        min-width: 0;
     }
 
     .mark {
@@ -1318,6 +1323,46 @@ input:focus-visible {
         min-height: 100%;
     }
 
+    .workspaceActive .arenaCenter {
+        min-height: 0;
+        padding: 18px 14px;
+        justify-content: flex-start;
+    }
+
+    .workspaceActive .equation {
+        margin: 14px 0 18px;
+        font-size: clamp(32px, 8vw, 52px);
+    }
+
+    .workspaceActive .answerForm input {
+        min-height: 46px;
+        padding: 8px;
+        font-size: 20px;
+    }
+
+    .workspaceActive .answerForm button {
+        min-height: 46px;
+        padding: 0 12px;
+    }
+
+    .workspaceActive .mobileKeypad {
+        gap: 6px;
+        margin-top: 12px;
+    }
+
+    .workspaceActive .mobileKeypad button {
+        min-height: 44px;
+    }
+
+    .workspaceActive .arenaCenter small {
+        margin-top: 12px;
+        overflow-wrap: anywhere;
+    }
+
+    .workspaceActive .stopTraining {
+        margin-top: 8px;
+    }
+
     .settings {
         padding: 18px;
     }
@@ -1355,9 +1400,13 @@ input:focus-visible {
     }
 }
 
+@media (max-width: 540px) {
+    .brandName { display: none; }
+    .mark { margin-right: 0; }
+}
+
 @media (max-width: 420px) {
     .headerActions { gap: 3px; }
-    .brandName { display: none; }
     .accountTrigger { max-width: 165px; }
     .accountName { max-width: 100px; }
     .header {
@@ -1396,10 +1445,8 @@ input:focus-visible {
     }
 
     .answerForm {
-        flex-direction: column;
-
         button {
-            min-height: 45px;
+            min-width: 105px;
         }
     }
 
