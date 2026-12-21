@@ -299,7 +299,9 @@ describe('Rooms (e2e)', () => {
 
   async function fullRoom() {
     const { host, room } = await createHostRoom();
-    const guest = await connectedGuest();
+    const cookie = await createGuest();
+    const guest = createSocket(cookie);
+    await connect(guest);
     const [hostState, guestState, result] = await Promise.all([
       waitForRoomState(host),
       waitForRoomState(guest),
@@ -312,7 +314,7 @@ describe('Rooms (e2e)', () => {
     ]);
     expect(hostState).toEqual(guestState);
     expect(result).toEqual({ ok: true, room: hostState });
-    return { host, guest, room: result.room };
+    return { host, guest, room: result.room, cookie };
   }
 
   function recordStates(socket: Socket) {
@@ -606,7 +608,7 @@ describe('Rooms (e2e)', () => {
     it.each(['HOST', 'GUEST'])(
       'synchronizes both clients when %s is first',
       async (role) => {
-        const { host, guest, room } = await fullRoom();
+        const { host, guest, room, cookie } = await fullRoom();
         const [first, second] =
           role === 'HOST' ? ([host, guest] as const) : ([guest, host] as const);
         const states = [recordStates(host), recordStates(guest)];
@@ -652,6 +654,14 @@ describe('Rooms (e2e)', () => {
         expect(events.starts).toHaveLength(1);
         expect(events.questions).toEqual([]);
         const [start] = events.starts;
+        expect(
+          await first.timeout(3000).emitWithAck('game:answer', {
+            gameId: start.gameId,
+            questionId: 'q',
+            attemptId: 'a',
+            answer: 0,
+          }),
+        ).toMatchObject({ error: { code: 'INVALID_STATE' } });
         expect(start).toEqual({
           gameId: expect.any(String),
           phase: 'COUNTDOWN',
@@ -699,19 +709,61 @@ describe('Rooms (e2e)', () => {
           right: expect.any(Number),
         };
         expect(events.questions).toEqual([{ ...shape, index: 1 }]);
-        const stored = app.get(RoomStoreService).get(room.code)!;
+
         const clock = app.get(RoomsService).clock;
-        const playerId = room.players.find((p) => p.role === role)!.id;
-        const assess = (correct: boolean, attemptId: string) =>
-          clock.receive(stored, start.gameId, () => ({
-            playerId,
-            correct,
+        const { left, right, operation, questionId } = events.questions[0];
+        const answer = {
+          addition: left + right,
+          subtraction: left - right,
+          multiplication: left * right,
+          division: left / right,
+        }[operation];
+        const send = (
+          socket: Socket,
+          attemptId: string,
+          fields: Record<string, unknown> = {},
+        ) =>
+          socket.timeout(3000).emitWithAck('game:answer', {
+            gameId: start.gameId,
+            questionId,
             attemptId,
-          }));
-        assess(false, 'miss');
-        await checkConnection(first);
+            answer,
+            ...fields,
+          }) as Promise<unknown>;
+        for (const extra of [
+          { score: 1 },
+          { playerId: room.players[1].id },
+          { answer: '   ' },
+          { attemptId: '' },
+        ])
+          expect(await send(first, 'miss', extra)).toMatchObject({
+            error: { code: 'INVALID_PAYLOAD' },
+          });
+        expect(await send(first, 'miss', { gameId: 'wrong' })).toMatchObject({
+          error: { code: 'GAME_NOT_FOUND' },
+        });
+        const miss = () => send(first, 'miss', { answer: answer + 1 });
+        expect(await Promise.all([miss(), miss()])).toMatchObject([
+          { ok: true, correct: false, score: 0, attempts: 1 },
+          { ok: false, error: { code: 'DUPLICATE_ATTEMPT' } },
+        ]);
+        expect(
+          await send(first, 'retry', { answer: answer + 1 }),
+        ).toMatchObject({ ok: true, correct: false, score: 0, attempts: 2 });
         expect(events.questions).toHaveLength(1);
-        assess(true, 'hit');
+        expect(await send(first, 'hit')).toEqual({
+          ok: true,
+          attemptId: 'hit',
+          correct: true,
+          score: 1,
+          attempts: 3,
+        });
+        expect(await send(first, 'hit')).toMatchObject({
+          error: { code: 'DUPLICATE_ATTEMPT' },
+        });
+        expect(await send(first, 'old')).toMatchObject({
+          error: { code: 'STALE_QUESTION' },
+        });
         await Promise.all([checkConnection(first), checkConnection(second)]);
         expect(events.questions).toEqual([
           other.questions[0],
@@ -721,18 +773,36 @@ describe('Rooms (e2e)', () => {
           events.questions[0].questionId,
         );
         expect(other.questions).toHaveLength(1);
-        const peerId = room.players.find((p) => p.id !== playerId)!.id;
-        clock.receive(stored, start.gameId, () => ({
-          playerId: peerId,
-          correct: true,
-          attemptId: 'equalizer',
-        }));
+
+        expect(
+          await send(second, 'hit', {
+            questionId: events.questions[1].questionId,
+          }),
+        ).toMatchObject({ error: { code: 'STALE_QUESTION' } });
+        expect(await send(second, 'hit')).toMatchObject({
+          ok: true,
+          score: 1,
+          attempts: 1,
+        });
         const afterDeadline =
           clock.now() + room.settings.durationSeconds * 1000 + 1;
         const now = jest.spyOn(clock, 'now').mockReturnValue(afterDeadline);
         try {
-          assess(false, 'overtime');
-          await Promise.all([checkConnection(first), checkConnection(second)]);
+          expect(
+            await send(first, 'overtime', {
+              questionId: events.questions[1].questionId,
+              answer: 999999,
+            }),
+          ).toMatchObject({ ok: true, correct: false, score: 1, attempts: 4 });
+          await request(app.getHttpServer())
+            .post('/auth/logout')
+            .set('Origin', origin)
+            .set('Cookie', cookie)
+            .expect(204);
+          expect(await send(guest, 'after-logout')).toMatchObject({
+            error: { code: 'UNAUTHORIZED' },
+          });
+          await checkConnection(host);
           expect(events.states[1]).toMatchObject({
             gameId: start.gameId,
             phase: 'OVERTIME',
@@ -761,6 +831,14 @@ describe('Rooms (e2e)', () => {
       await Promise.all([connect(host), connect(other)]);
       await host.timeout(3000).emitWithAck('room:create');
       const states = recordStates(host);
+      expect(
+        await other.timeout(3000).emitWithAck('game:answer', {
+          gameId: 'g',
+          questionId: 'q',
+          attemptId: 'a',
+          answer: 0,
+        }),
+      ).toMatchObject({ error: { code: 'NOT_IN_ROOM' } });
       expect(
         await other.timeout(3000).emitWithAck('room:ready', { isReady: true }),
       ).toMatchObject({ ok: false, error: { code: 'NOT_IN_ROOM' } });

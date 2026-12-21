@@ -1,3 +1,5 @@
+import { type GameAnswer, rejectAnswer } from './game-answer';
+import { RoomStatus } from '../rooms/room-status';
 import type { Room } from '../rooms/room';
 import type { GameLifecycle, Game, AssessedAttempt } from './game-lifecycle';
 import { OVERTIME_SECONDS } from './game-rules';
@@ -9,6 +11,8 @@ interface Match {
   deadline: number;
   period: number;
   publish: (state: ReturnType<typeof snapshot>) => void;
+  pending?: Promise<void>;
+  offlineSince?: number;
   timer?: ReturnType<typeof setTimeout>;
 }
 
@@ -84,8 +88,67 @@ export class GameClock {
       });
   }
 
+  // Start session checks concurrently, but commit in server receipt order.
+  answer(
+    room: Room,
+    playerId: string,
+    input: GameAnswer,
+    authorize: () => Promise<boolean>,
+    isBound: () => boolean,
+  ) {
+    const received = this.now();
+    const match = this.matches.get(room.id);
+    const finished = () =>
+      rejectAnswer('GAME_FINISHED', 'Mecz został zakończony.');
+    if (room.status === RoomStatus.FINISHED) return finished();
+    if (!match) return rejectAnswer('INVALID_STATE', 'Mecz nie jest aktywny.');
+    if (match.gameId !== input.gameId)
+      return rejectAnswer('GAME_NOT_FOUND', 'Nie znaleziono meczu.');
+    // A queued hit must not make a peer's future question valid retroactively.
+    const questionAtReceipt = this.games.currentQuestion(
+      room,
+      input.gameId,
+      playerId,
+    )?.questionId;
+    const previous = match.pending;
+    const authorized = authorize().catch(() => false);
+    const result = Promise.all([previous, authorized]).then(([, valid]) => {
+      if (!valid)
+        return rejectAnswer('UNAUTHORIZED', 'Brak ważnej sesji gracza.');
+      if (!isBound())
+        return rejectAnswer(
+          'NOT_IN_ROOM',
+          'Brak aktywnego połączenia z pokojem.',
+        );
+      if (this.matches.get(room.id) !== match) return finished();
+      this.advance(room, received);
+      if (this.matches.get(room.id) !== match) return finished();
+      return this.games.answer(
+        room,
+        playerId,
+        input,
+        questionAtReceipt,
+        received - match.start,
+      );
+    });
+    const resume = () => {
+      if (match.pending !== pending || this.matches.get(room.id) !== match)
+        return;
+      match.pending = undefined;
+      this.advance(room, this.now());
+    };
+    const pending = result.then(resume, resume);
+    match.pending = pending;
+    return result;
+  }
+
   beforeDisconnect(room: Room) {
-    this.advance(room, this.now());
+    const now = this.now();
+    const match = this.matches.get(room.id);
+    if (!match) return;
+    if (room.players.filter((p) => p.isConnected).length === 1)
+      match.offlineSince = now;
+    if (!match.pending) this.advance(room, now);
   }
 
   private advance(room: Room, now: number) {
@@ -95,7 +158,14 @@ export class GameClock {
     while (now > match.deadline) {
       clearTimeout(match.timer);
       match.timer = undefined;
-      const next = this.games.periodElapsed(room, match.gameId, match.period);
+      const next = this.games.periodElapsed(
+        room,
+        match.gameId,
+        match.period,
+        match.offlineSince === undefined
+          ? undefined
+          : match.offlineSince <= match.deadline,
+      );
       if (next?.phase !== 'OVERTIME') {
         this.matches.delete(room.id);
         return;
@@ -104,14 +174,14 @@ export class GameClock {
       match.deadline += OVERTIME_SECONDS * 1000;
       match.publish(snapshot(match, next, now));
     }
-    if (match.timer !== undefined) return;
+    if (match.pending || match.timer !== undefined) return;
     const period = match.period;
     match.timer = setTimeout(
       () => {
         if (this.matches.get(room.id) !== match || match.period !== period)
           return;
         match.timer = undefined;
-        this.advance(room, this.now());
+        if (!match.pending) this.advance(room, this.now());
       },
       Math.max(1, match.deadline + 1 - this.now()),
     );

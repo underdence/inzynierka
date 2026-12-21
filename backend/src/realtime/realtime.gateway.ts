@@ -1,3 +1,4 @@
+import { parseAnswer, rejectAnswer } from '../games/game-answer';
 import {
   Logger,
   UnauthorizedException,
@@ -501,6 +502,40 @@ export class RealtimeGateway
     } finally {
       this.pendingRoomOperations.delete(client.id);
     }
+  }
+
+  @SubscribeMessage('game:answer')
+  answer(@ConnectedSocket() client: Socket, @MessageBody() payload: unknown) {
+    const connection = this.roomConnections.get(client.id);
+    const room = connection && this.roomsService.connectedRoom(connection);
+    const isBound = () =>
+      client.connected &&
+      this.roomConnections.get(client.id) === connection &&
+      !!connection &&
+      client.rooms.has('room:' + connection.roomId) &&
+      this.roomsService.connectedRoom(connection) === room;
+    if (!connection || !room || !isBound())
+      return rejectAnswer(
+        'NOT_IN_ROOM',
+        'Brak aktywnego połączenia z pokojem.',
+      );
+    const input = parseAnswer(payload);
+    if (!input)
+      return rejectAnswer('INVALID_PAYLOAD', 'Nieprawidłowe dane odpowiedzi.');
+    return this.roomsService.clock.answer(
+      room,
+      connection.playerId,
+      input,
+      async () => {
+        const cookies = parse(client.handshake.headers.cookie ?? '');
+        const player = await this.playerIdentityService.resolve(
+          cookies.math_duel_session,
+          cookies.math_duel_guest,
+        );
+        return player.id === connection.playerId;
+      },
+      isBound,
+    );
   }
 
   @SubscribeMessage('room:ready')

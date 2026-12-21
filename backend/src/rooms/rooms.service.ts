@@ -97,16 +97,27 @@ export class RoomsService {
     return room;
   }
 
+  connectedRoom(connection: {
+    roomCode: string;
+    roomId: string;
+    playerId: string;
+  }) {
+    const room = this.roomStore.get(connection.roomCode);
+    if (
+      room?.id === connection.roomId &&
+      room.players.some((p) => p.id === connection.playerId && p.isConnected)
+    )
+      return room;
+  }
+
   updateLobby(
     connection: { roomCode: string; roomId: string; playerId: string },
     action: 'ready' | 'settings',
     payload: unknown,
   ): LobbyResult {
-    const room = this.roomStore.get(connection.roomCode);
-    const player = room?.players.find(
-      (member) => member.id === connection.playerId,
-    );
-    if (!room || room.id !== connection.roomId || !player?.isConnected) {
+    const room = this.connectedRoom(connection);
+    const player = room?.players.find((p) => p.id === connection.playerId);
+    if (!room || !player) {
       return {
         ok: false,
         error: {

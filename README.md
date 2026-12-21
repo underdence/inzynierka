@@ -903,6 +903,56 @@ dla gier trwających 30, 60 i 90 s, opóźnienia timera i bezczynność.
 Testy w `backend/test/rooms.e2e-spec.ts` porównują stan dogrywki
 u dwóch klientów Socket.IO.
 
+## Odpowiedzi w pojedynku
+
+Backend obsługuje zdarzenie `game:answer` w namespace `/realtime` w fazach
+`ACTIVE` i `OVERTIME`. Gracz odpowiada przez połączenie przypisane do jego
+miejsca w pokoju. Serwer sprawdza sesję i ocenia próby obu graczy
+w kolejności odbioru, nawet gdy później odebrana próba przejdzie
+weryfikację sesji wcześniej.
+
+### Komunikacja Socket.IO
+
+Klient przesyła dokładnie cztery pola.
+
+- `gameId` i `questionId` pochodzą z bieżącego `game:question` gracza.
+- `attemptId` to niepusty identyfikator tekstowy nadawany przez klienta.
+  Każda nowa próba wymaga nowego identyfikatora. Przy ponownej wysyłce
+  tej samej wiadomości klient zachowuje jej `attemptId`.
+- `answer` to liczba całkowita z bezpiecznego zakresu JavaScript lub jej
+  dziesiętny zapis tekstowy. Serwer traktuje `"08"` i `8` tak samo.
+  Pusty tekst i same białe znaki są niedozwolone.
+
+Po ocenie serwer zwraca nadawcy
+`{ ok: true, attemptId, correct, score, attempts }`. Pole `correct` wskazuje,
+czy odpowiedź jest poprawna. Pola `score` i `attempts` podają aktualną
+liczbę punktów i ocenionych prób gracza. Po błędzie gracz może ponownie
+odpowiedzieć na to samo pytanie.
+
+### Obsługa błędów
+
+Odrzucona wiadomość zwraca `{ ok: false, error: { code, message } }`.
+Nie zmienia punktów, liczby prób ani pytania i nie zeruje czasu bezczynności.
+
+- `INVALID_PAYLOAD` — brakuje pola, podano dodatkowe pole lub błędną wartość.
+- `UNAUTHORIZED` — serwer nie potwierdził sesji gracza.
+- `NOT_IN_ROOM` — połączenie nie jest przypisane do gracza w pokoju.
+- `INVALID_STATE` — mecz nie przyjmuje odpowiedzi, np. trwa odliczanie.
+- `GAME_NOT_FOUND` — `gameId` nie odpowiada trwającemu pojedynkowi.
+- `GAME_FINISHED` — mecz już się zakończył.
+- `STALE_QUESTION` — pytanie nie było bieżące dla gracza przy odbiorze
+  lub przestało być bieżące przed oceną.
+- `DUPLICATE_ATTEMPT` — serwer już ocenił próbę tego gracza z tym
+  `attemptId` w tym meczu.
+
+### Testy
+
+Testy w `backend/src/games/game-clock.spec.ts` sprawdzają format odpowiedzi
+i równoczesne próby na granicach okresów. W `backend/test/rooms.e2e-spec.ts`
+dwaj klienci wysyłają odpowiedzi przez Socket.IO. Dwie błędne próby,
+powtórzenie jednej z nich i trafienie dają łącznie trzy ocenione próby,
+jeden punkt i przejście do drugiego pytania.
+
 ## Opuszczanie i wygasanie pokojów
 
 Backend obsługuje zdarzenie `room:leave` w namespace `/realtime`
