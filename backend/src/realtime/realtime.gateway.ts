@@ -493,6 +493,95 @@ export class RealtimeGateway
     }
   }
 
+  @SubscribeMessage('room:ready')
+  handleRoomReady(
+    @ConnectedSocket() client: Socket,
+    @MessageBody() payload: unknown,
+  ) {
+    return this.updateLobby(client, 'ready', payload);
+  }
+
+  @SubscribeMessage('room:settings')
+  handleRoomSettings(
+    @ConnectedSocket() client: Socket,
+    @MessageBody() payload: unknown,
+  ) {
+    return this.updateLobby(client, 'settings', payload);
+  }
+
+  private async updateLobby(
+    client: Socket,
+    action: 'ready' | 'settings',
+    payload: unknown,
+  ) {
+    if (this.pendingRoomOperations.has(client.id)) {
+      return {
+        ok: false,
+        error: {
+          code: 'ROOM_OPERATION_PENDING',
+          message: 'Operacja na pokoju jest już wykonywana.',
+        },
+      };
+    }
+
+    this.pendingRoomOperations.add(client.id);
+    try {
+      const cookies = parse(client.handshake.headers.cookie ?? '');
+      const player = await this.playerIdentityService.resolve(
+        cookies.math_duel_session,
+        cookies.math_duel_guest,
+      );
+      this.cleanupExpiredRooms(client.nsp);
+      const connection = this.roomConnections.get(client.id);
+      if (
+        !client.connected ||
+        !connection ||
+        connection.playerId !== player.id ||
+        !client.rooms.has('room:' + connection.roomId)
+      ) {
+        return {
+          ok: false,
+          error: {
+            code: 'NOT_IN_ROOM',
+            message: 'Brak aktywnego połączenia z pokojem.',
+          },
+        };
+      }
+
+      const result = this.roomsService.updateLobby(connection, action, payload);
+      if (!result.ok) return result;
+      return {
+        ok: true,
+        room: result.changed
+          ? this.broadcastRoomState(client, result.room)
+          : this.roomsService.getRoomSnapshot(result.room),
+      };
+    } catch (error: unknown) {
+      if (error instanceof UnauthorizedException) {
+        return {
+          ok: false,
+          error: {
+            code: 'UNAUTHORIZED',
+            message: 'Sesja wygasła lub została unieważniona.',
+          },
+        };
+      }
+      this.logger.error(
+        'Błąd aktualizacji lobby.',
+        error instanceof Error ? error.stack : undefined,
+      );
+      return {
+        ok: false,
+        error: {
+          code: 'INTERNAL_ERROR',
+          message: 'Nie udało się zaktualizować lobby.',
+        },
+      };
+    } finally {
+      this.pendingRoomOperations.delete(client.id);
+    }
+  }
+
   @SubscribeMessage('room:leave')
   async handleRoomLeave(
     @ConnectedSocket() client: Socket,

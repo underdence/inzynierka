@@ -17,6 +17,7 @@ describe('RoomStoreService', () => {
       id: 'room-1',
       code,
       status: RoomStatus.WAITING,
+      settings: { difficulty: 'easy', durationSeconds: 30 },
       players: [],
       createdAt: now,
       lastActivityAt: now,

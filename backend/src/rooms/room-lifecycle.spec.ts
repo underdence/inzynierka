@@ -29,6 +29,7 @@ function createRoom(overrides: Partial<Room> = {}): Room {
     id: 'room-1',
     code: 'ABC123',
     status: RoomStatus.WAITING,
+    settings: { difficulty: 'easy', durationSeconds: 30 },
     players: [
       createPlayer(),
       createPlayer({

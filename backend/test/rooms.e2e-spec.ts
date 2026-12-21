@@ -1,3 +1,8 @@
+import type { Namespace } from 'socket.io';
+import { RealtimeGateway } from '../src/realtime/realtime.gateway';
+import { RoomStoreService } from '../src/rooms/room-store.service';
+import { RoomStatus } from '../src/rooms/room-status';
+import type { RoomSnapshot } from '../src/rooms/room-snapshot';
 import { Test } from '@nestjs/testing';
 import type { INestApplication } from '@nestjs/common';
 import type { App } from 'supertest/types';
@@ -15,6 +20,7 @@ describe('Rooms (e2e)', () => {
   let app: INestApplication<App>;
   let prisma: PrismaService;
   let url: string;
+  let namespace: Namespace;
 
   const origin = 'http://localhost:5173';
   const sockets = new Set<Socket>();
@@ -95,7 +101,13 @@ describe('Rooms (e2e)', () => {
 
     configureApp(app, origin);
 
-    await app.listen(0, '127.0.0.1');
+    const init = jest.spyOn(app.get(RealtimeGateway), 'afterInit');
+    try {
+      await app.listen(0, '127.0.0.1');
+      namespace = init.mock.calls[0][0];
+    } finally {
+      init.mockRestore();
+    }
 
     url = await app.getUrl();
     prisma = app.get(PrismaService);
@@ -103,6 +115,7 @@ describe('Rooms (e2e)', () => {
 
   afterEach(() => {
     for (const socket of sockets) {
+      socket.removeAllListeners();
       socket.disconnect();
     }
 
@@ -226,6 +239,7 @@ describe('Rooms (e2e)', () => {
             isConnected: true,
           },
         ],
+        settings: { difficulty: 'easy', durationSeconds: 30 },
         hostId: expect.any(String),
         canStart: false,
       },
@@ -262,28 +276,110 @@ describe('Rooms (e2e)', () => {
     });
   });
 
-  async function createHostRoom() {
-    const cookie = await createGuest();
-    const socket = createSocket(cookie);
-
+  async function connectedGuest() {
+    const socket = createSocket(await createGuest());
     await connect(socket);
+    return socket;
+  }
 
-    const result = (await socket.timeout(3000).emitWithAck('room:create')) as {
+  async function createHostRoom() {
+    const host = await connectedGuest();
+    const [state, result] = await Promise.all([
+      waitForRoomState(host),
+      host.timeout(3000).emitWithAck('room:create') as Promise<{
+        ok: boolean;
+        room: RoomSnapshot;
+      }>,
+    ]);
+    expect(result).toEqual({ ok: true, room: state });
+    return { host, room: result.room };
+  }
+
+  async function fullRoom() {
+    const { host, room } = await createHostRoom();
+    const guest = await connectedGuest();
+    const [hostState, guestState, result] = await Promise.all([
+      waitForRoomState(host),
+      waitForRoomState(guest),
+      guest
+        .timeout(3000)
+        .emitWithAck('room:join', { code: room.code }) as Promise<{
+        ok: boolean;
+        room: RoomSnapshot;
+      }>,
+    ]);
+    expect(hostState).toEqual(guestState);
+    expect(result).toEqual({ ok: true, room: hostState });
+    return { host, guest, room: result.room };
+  }
+
+  function recordStates(socket: Socket) {
+    const states: RoomSnapshot[] = [];
+    socket.on('room:state', (state: RoomSnapshot) => states.push(state));
+    return states;
+  }
+
+  // The ACK follows earlier broadcasts on this socket, even for passive observers.
+  async function checkConnection(socket: Socket) {
+    const result = (await socket
+      .timeout(3000)
+      .emitWithAck('connection:check')) as {
       ok: boolean;
-      room: {
-        id: string;
-        code: string;
-      };
+      player: { id: string };
     };
-
     expect(result.ok).toBe(true);
+    return result.player.id;
+  }
 
-    return result.room;
+  function members(room: RoomSnapshot) {
+    return namespace.in(`room:${room.id}`).allSockets();
   }
 
   describe('room:join', () => {
+    it('rejects a third player without broadcasting another state', async () => {
+      const { host, guest, room } = await fullRoom();
+      const third = await connectedGuest();
+      const clients = [host, guest, third];
+      const states = clients.map(recordStates);
+
+      const result: unknown = await third
+        .timeout(3000)
+        .emitWithAck('room:join', { code: room.code });
+      expect(result).toMatchObject({ ok: false, error: { code: 'ROOM_FULL' } });
+      await Promise.all(clients.map(checkConnection));
+      expect(states).toEqual([[], [], []]);
+      expect(await members(room)).toEqual(new Set([host.id, guest.id]));
+    });
+
+    it('accepts only one join on a double click from one socket', async () => {
+      const { host, room } = await createHostRoom();
+      const guest = await connectedGuest();
+      const hostStates = recordStates(host);
+      const guestStates = recordStates(guest);
+      const join = () =>
+        guest
+          .timeout(3000)
+          .emitWithAck('room:join', { code: room.code }) as Promise<unknown>;
+
+      const [first, second] = await Promise.all([join(), join()]);
+      expect(second).toMatchObject({
+        ok: false,
+        error: { code: 'ROOM_OPERATION_PENDING' },
+      });
+      const [guestId] = await Promise.all([
+        checkConnection(guest),
+        checkConnection(host),
+      ]);
+      expect(hostStates).toHaveLength(1);
+      expect(guestStates).toEqual(hostStates);
+      expect(first).toEqual({ ok: true, room: hostStates[0] });
+      expect(hostStates[0]).toMatchObject({
+        id: room.id,
+        players: [room.players[0], { role: 'GUEST', id: guestId }],
+      });
+    });
     it('joins a second player to a room', async () => {
-      const room = await createHostRoom();
+      const { room } = await createHostRoom();
       const socket = createSocket(await createGuest());
 
       await connect(socket);
@@ -310,23 +406,24 @@ describe('Rooms (e2e)', () => {
       });
     });
 
-    it('rejects an invalid room code', async () => {
-      const socket = createSocket(await createGuest());
-
-      await connect(socket);
-
-      const result: unknown = await socket
-        .timeout(3000)
-        .emitWithAck('room:join', { code: 'ABC' });
-
-      expect(result).toMatchObject({
-        ok: false,
-        error: { code: 'INVALID_ROOM_CODE' },
-      });
-    });
-
+    it.each([{}, { code: '' }, { code: 'ABC' }])(
+      'rejects missing or invalid room code %j',
+      async (payload) => {
+        const socket = await connectedGuest();
+        const states = recordStates(socket);
+        const result: unknown = await socket
+          .timeout(3000)
+          .emitWithAck('room:join', payload);
+        expect(result).toMatchObject({
+          ok: false,
+          error: { code: 'INVALID_ROOM_CODE' },
+        });
+        await checkConnection(socket);
+        expect(states).toEqual([]);
+      },
+    );
     it('rejects repeated joining by the same player', async () => {
-      const room = await createHostRoom();
+      const { room } = await createHostRoom();
       const socket = createSocket(await createGuest());
 
       await connect(socket);
@@ -348,42 +445,42 @@ describe('Rooms (e2e)', () => {
     });
 
     it('allows only one of two concurrent join attempts', async () => {
-      const room = await createHostRoom();
-
-      const first = createSocket(await createGuest());
-      const second = createSocket(await createGuest());
-
-      await Promise.all([connect(first), connect(second)]);
-
-      const results: unknown[] = await Promise.all([
-        first.timeout(3000).emitWithAck('room:join', { code: room.code }),
-        second.timeout(3000).emitWithAck('room:join', { code: room.code }),
-      ]);
-
-      expect(results).toEqual(
-        expect.arrayContaining([
-          expect.objectContaining({
-            ok: true,
-            room: expect.objectContaining({
-              id: room.id,
-              players: [
-                expect.objectContaining({ role: 'HOST' }),
-                expect.objectContaining({ role: 'GUEST' }),
-              ],
-            }),
-          }),
-          expect.objectContaining({
-            ok: false,
-            error: expect.objectContaining({
-              code: 'ROOM_FULL',
-            }),
-          }),
-        ]),
+      const { host, room } = await createHostRoom();
+      const clients = await Promise.all([connectedGuest(), connectedGuest()]);
+      const hostStates = recordStates(host);
+      const states = clients.map(recordStates);
+      const results = await Promise.all(
+        clients.map(
+          (socket) =>
+            socket
+              .timeout(3000)
+              .emitWithAck('room:join', { code: room.code }) as Promise<{
+              ok: boolean;
+            }>,
+        ),
+      );
+      const winner = results.findIndex((result) => result.ok);
+      expect(winner).toBeGreaterThanOrEqual(0);
+      const loser = 1 - winner;
+      expect(results[loser]).toMatchObject({
+        ok: false,
+        error: { code: 'ROOM_FULL' },
+      });
+      const ids = await Promise.all([...clients, host].map(checkConnection));
+      expect(hostStates).toHaveLength(1);
+      expect(hostStates[0]).toMatchObject({
+        id: room.id,
+        players: [room.players[0], { role: 'GUEST', id: ids[winner] }],
+      });
+      expect(results[winner]).toEqual({ ok: true, room: hostStates[0] });
+      expect(states[winner]).toEqual(hostStates);
+      expect(states[loser]).toEqual([]);
+      expect(await members(room)).toEqual(
+        new Set([host.id, clients[winner].id]),
       );
     });
-
     it('rejects joining after logout', async () => {
-      const room = await createHostRoom();
+      const { room } = await createHostRoom();
       const cookie = await createGuest();
       const socket = createSocket(cookie);
 
@@ -404,5 +501,249 @@ describe('Rooms (e2e)', () => {
         error: { code: 'UNAUTHORIZED' },
       });
     });
+  });
+  async function changeLobby(
+    host: Socket,
+    guest: Socket,
+    sender: Socket,
+    event: 'room:ready' | 'room:settings',
+    payload: unknown,
+  ) {
+    const [hostState, guestState, ack] = await Promise.all([
+      waitForRoomState(host),
+      waitForRoomState(guest),
+      sender.timeout(3000).emitWithAck(event, payload) as Promise<{
+        ok: boolean;
+        room: RoomSnapshot;
+      }>,
+    ]);
+    expect(hostState).toEqual(guestState);
+    expect(ack).toEqual({ ok: true, room: hostState });
+    return ack.room;
+  }
+
+  async function readyRoom() {
+    const { host, guest } = await fullRoom();
+    await changeLobby(host, guest, host, 'room:ready', { isReady: true });
+    const room = await changeLobby(host, guest, guest, 'room:ready', {
+      isReady: true,
+    });
+    expect(room.canStart).toBe(true);
+    return { host, guest, room };
+  }
+
+  describe('lobby readiness', () => {
+    it('broadcasts READY once when both sockets declare readiness concurrently', async () => {
+      const { host, guest } = await fullRoom();
+      const hostStates = recordStates(host);
+      const guestStates = recordStates(guest);
+      const acks: unknown[] = await Promise.all(
+        [host, guest].map(
+          (socket) =>
+            socket
+              .timeout(3000)
+              .emitWithAck('room:ready', { isReady: true }) as Promise<unknown>,
+        ),
+      );
+      await Promise.all([checkConnection(host), checkConnection(guest)]);
+      expect(hostStates).toMatchObject([
+        { status: 'WAITING', canStart: false },
+        { status: 'READY', canStart: true },
+      ]);
+      expect(guestStates).toEqual(hostStates);
+      expect(acks).toEqual(
+        expect.arrayContaining(hostStates.map((room) => ({ ok: true, room }))),
+      );
+    });
+
+    it('rejects lobby changes during play without broadcasting', async () => {
+      const { host, guest, room } = await fullRoom();
+      const stored = app.get(RoomStoreService).get(room.code)!;
+      const states = [recordStates(host), recordStates(guest)];
+      stored.status = RoomStatus.PLAYING;
+      try {
+        expect(
+          await guest
+            .timeout(3000)
+            .emitWithAck('room:ready', { isReady: true }),
+        ).toMatchObject({ ok: false, error: { code: 'INVALID_STATE' } });
+        expect(
+          await host.timeout(3000).emitWithAck('room:settings', {
+            difficulty: 'hard',
+            durationSeconds: 60,
+          }),
+        ).toMatchObject({ ok: false, error: { code: 'INVALID_STATE' } });
+        await checkConnection(guest);
+        expect(states).toEqual([[], []]);
+      } finally {
+        stored.status = RoomStatus.WAITING;
+      }
+    });
+
+    it.each(['HOST', 'GUEST'])(
+      'synchronizes both clients when %s is first',
+      async (role) => {
+        const { host, guest, room } = await fullRoom();
+        const [first, second] =
+          role === 'HOST' ? ([host, guest] as const) : ([guest, host] as const);
+        const states = [recordStates(host), recordStates(guest)];
+        const ready = (sender: Socket, isReady: boolean) =>
+          changeLobby(host, guest, sender, 'room:ready', { isReady });
+        const waiting = await ready(first, true);
+        expect(waiting).toEqual({
+          ...room,
+          players: room.players.map((member) => ({
+            ...member,
+            isReady: member.role === role,
+          })),
+        });
+        const both = await ready(second, true);
+        expect(both).toEqual({
+          ...room,
+          status: 'READY',
+          canStart: true,
+          players: room.players.map((member) => ({ ...member, isReady: true })),
+        });
+        expect(
+          await second
+            .timeout(3000)
+            .emitWithAck('room:ready', { isReady: true }),
+        ).toEqual({ ok: true, room: both });
+        expect(await ready(second, false)).toEqual(waiting);
+        expect(await ready(second, true)).toEqual(both);
+        for (const received of states)
+          expect(received).toEqual([waiting, both, waiting, both]);
+      },
+    );
+
+    it('rejects a second socket with the same cookie and malformed readiness', async () => {
+      const cookie = await createGuest();
+      const host = createSocket(cookie);
+      const other = createSocket(cookie);
+      await Promise.all([connect(host), connect(other)]);
+      await host.timeout(3000).emitWithAck('room:create');
+      const states = recordStates(host);
+      expect(
+        await other.timeout(3000).emitWithAck('room:ready', { isReady: true }),
+      ).toMatchObject({ ok: false, error: { code: 'NOT_IN_ROOM' } });
+      for (const payload of [
+        null,
+        {},
+        true,
+        { isReady: 'true' },
+        { isReady: 1 },
+      ]) {
+        expect(
+          await host.timeout(3000).emitWithAck('room:ready', payload),
+        ).toMatchObject({ ok: false, error: { code: 'INVALID_PAYLOAD' } });
+      }
+      expect(states).toEqual([]);
+    });
+
+    it('only resets readiness on a valid change by the host', async () => {
+      const { host, guest, room } = await readyRoom();
+      const states = [recordStates(host), recordStates(guest)];
+      const settings = { difficulty: 'hard', durationSeconds: 90 };
+      expect(
+        await guest.timeout(3000).emitWithAck('room:settings', settings),
+      ).toMatchObject({ ok: false, error: { code: 'NOT_HOST' } });
+      for (const payload of [
+        { ...settings, difficulty: 'invalid' },
+        { ...settings, durationSeconds: 120 },
+        { difficulty: 'easy' },
+      ]) {
+        expect(
+          await host.timeout(3000).emitWithAck('room:settings', payload),
+        ).toMatchObject({ ok: false, error: { code: 'INVALID_PAYLOAD' } });
+      }
+      expect(
+        await host.timeout(3000).emitWithAck('room:settings', room.settings),
+      ).toEqual({ ok: true, room });
+      const changed = await changeLobby(
+        host,
+        guest,
+        host,
+        'room:settings',
+        settings,
+      );
+      expect(changed).toEqual({
+        ...room,
+        settings,
+        status: 'WAITING',
+        canStart: false,
+        players: room.players.map((member) => ({ ...member, isReady: false })),
+      });
+      expect(states).toEqual([[changed], [changed]]);
+    });
+  });
+
+  describe('lobby departures', () => {
+    it('keeps only the host waiting when the guest leaves', async () => {
+      const { host, guest, room } = await readyRoom();
+      const states = recordStates(guest);
+      const [state, ack] = await Promise.all([
+        waitForRoomState(host),
+        guest
+          .timeout(3000)
+          .emitWithAck('room:leave', { code: room.code }) as Promise<unknown>,
+      ]);
+      expect(ack).toEqual({ ok: true });
+      expect(state).toEqual({
+        ...room,
+        status: 'WAITING',
+        players: [{ ...room.players[0], isReady: false }],
+        canStart: false,
+      });
+      expect(await members(room)).toEqual(new Set([host.id]));
+      await checkConnection(guest);
+      expect(states).toEqual([]);
+    });
+
+    it('broadcasts CLOSED and clears the channel when the host leaves', async () => {
+      const { host, guest, room } = await readyRoom();
+      expect(await members(room)).toEqual(new Set([host.id, guest.id]));
+      const [hostState, guestState, ack] = await Promise.all([
+        waitForRoomState(host),
+        waitForRoomState(guest),
+        host
+          .timeout(3000)
+          .emitWithAck('room:leave', { code: room.code }) as Promise<unknown>,
+      ]);
+      expect(ack).toEqual({ ok: true });
+      expect(hostState).toEqual({ ...room, status: 'CLOSED', canStart: false });
+      expect(guestState).toEqual(hostState);
+      expect(await members(room)).toEqual(new Set());
+      for (const socket of [host, guest]) {
+        const result: unknown = await socket
+          .timeout(3000)
+          .emitWithAck('room:join', { code: room.code });
+        expect(result).toMatchObject({
+          ok: false,
+          error: { code: 'ROOM_NOT_FOUND' },
+        });
+      }
+    });
+
+    it.each(['HOST', 'GUEST'])(
+      'keeps a disconnected %s in the lobby',
+      async (role) => {
+        const { host, guest, room } = await readyRoom();
+        const [departing, remaining] =
+          role === 'HOST' ? [host, guest] : [guest, host];
+        const state = waitForRoomState(remaining);
+        departing.disconnect();
+        expect(await state).toEqual({
+          ...room,
+          status: 'WAITING',
+          canStart: false,
+          players: room.players.map((player) =>
+            player.role === role
+              ? { ...player, isConnected: false, isReady: false }
+              : player,
+          ),
+        });
+        expect(await members(room)).toEqual(new Set([remaining.id]));
+      },
+    );
   });
 });
