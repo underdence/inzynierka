@@ -710,7 +710,7 @@ Dołączanie do pokojów obejmuje 35 nowych testów:
 
 Testy sprawdzają walidację, autoryzację, limit uczestników, duplikaty, cofnięcie dołączenia oraz równoczesne próby zajęcia ostatniego miejsca.
 
-Limiter żądań jest zastępowany wyłącznie w zestawie testów E2E pokojów.
+Testy E2E pokojów zastępują limiter żądań HTTP. Limit zdarzeń Socket.IO pozostaje aktywny.
 
 ### Ograniczenia
 
@@ -718,6 +718,25 @@ Zdarzenie `room:join` nie przywraca połączenia z trwającym meczem.
 
 Cofnięcie dołączenia usuwa uczestnika, ale nie przywraca poprzedniego czasu ostatniej aktywności pokoju.
 
+
+## Limit zdarzeń Socket.IO
+
+Backend ogranicza liczbę zdarzeń wysyłanych przez klienta w namespace
+`/realtime`. Każde połączenie ma osobny limit wspólny dla wszystkich
+zdarzeń. Klient może wysłać do 20 zdarzeń w jednej serii. Co 50 ms
+odzyskuje możliwość wysłania jednego zdarzenia, maksymalnie do 20.
+
+Po wyczerpaniu limitu serwer pomija zdarzenie. Jeśli klient oczekuje
+potwierdzenia (ACK), otrzymuje `{ ok: false, error: { code, message } }`
+z kodem `RATE_LIMITED`. Odrzucona odpowiedź nie zwiększa liczby prób
+ani nie zeruje czasu bezczynności. Przy ponowieniu tej samej odpowiedzi
+klient zachowuje `attemptId`.
+
+### Testy
+
+Testy E2E sprawdzają, czy po wyczerpaniu limitu rywal i gracze w drugim
+pokoju mogą nadal odpowiadać. Sprawdzają też, czy po 50 ms serwer
+przyjmuje kolejną odpowiedź z tego samego połączenia.
 
 ## Synchronizacja stanu lobby
 
@@ -1174,7 +1193,7 @@ Testy obejmują opuszczanie pokojów, rozłączenia, wygasanie,
 czyszczenie kanałów, zarządzanie timerem, równoczesne operacje
 oraz zabezpieczenia operacji asynchronicznych.
 
-Zestaw 35 testów E2E pokojów korzysta z rzeczywistych połączeń Socket.IO.
+Zestaw 43 testów E2E pokojów korzysta z rzeczywistych połączeń Socket.IO.
 Testy sprawdzają m.in. brak lub błędny kod, próbę wejścia trzeciej osoby
 i dwukrotne wysłanie `room:join` z jednego połączenia. Przy równoczesnych
 próbach zajęcia ostatniego miejsca tylko jeden gracz dołącza do pokoju.
@@ -1249,6 +1268,9 @@ W razie odmowy serwer zwraca `{ ok: false, error: { code, message } }`.
 Rozłączenie podczas odliczania anuluje je i zeruje gotowość obu graczy.
 `game:resume` nie wznawia anulowanego odliczania ani zakończonego meczu.
 Stan trwającej gry jest dostępny tylko w pamięci działającego procesu.
+Po restarcie backendu próba powrotu do przerwanego meczu przez
+`game:resume` zwraca `GAME_NOT_FOUND`. Serwer nie zapisuje wyniku
+niedokończonego pojedynku.
 
 ### Testy
 

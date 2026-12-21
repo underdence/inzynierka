@@ -100,7 +100,7 @@ describe('Rooms (e2e)', () => {
     });
   });
 
-  beforeAll(async () => {
+  async function startApp() {
     const moduleFixture = await Test.createTestingModule({
       imports: [AppModule],
     })
@@ -124,7 +124,8 @@ describe('Rooms (e2e)', () => {
 
     url = await app.getUrl();
     prisma = app.get(PrismaService);
-  });
+  }
+  beforeAll(startApp);
 
   afterEach(() => {
     for (const socket of sockets) {
@@ -1737,6 +1738,138 @@ describe('Rooms (e2e)', () => {
       ).toBe(0);
       expect(a.finishes).toHaveLength(1);
       expect(b.finishes).toHaveLength(1);
+    });
+
+    it('limits a burst before assessment while a second duel continues independently', async () => {
+      const { host, guest, a, b, at, start, answer, sync } = await play();
+      const other = await readyRoom();
+      at(3000);
+      await checkConnection(other.host);
+      const payload = {
+        gameId: start.gameId,
+        questionId: 'q1',
+        attemptId: 'burst',
+        answer: 7,
+      };
+      const burst = await Promise.all(
+        Array.from(
+          { length: 25 },
+          () => host.emitWithAck('game:answer', payload) as Promise<unknown>,
+        ),
+      );
+      expect(burst[0]).toMatchObject({ ok: true, attempts: 1, correct: false });
+      expect(burst.slice(1, 20)).toEqual(
+        Array(19).fill(
+          expect.objectContaining({
+            ok: false,
+            error: expect.objectContaining({ code: 'DUPLICATE_ATTEMPT' }),
+          }),
+        ),
+      );
+      for (const ack of burst.slice(20))
+        expect(ack).toMatchObject({
+          ok: false,
+          error: { code: 'RATE_LIMITED' },
+        });
+      host.emit('room:ready', { isReady: true });
+      expect(await host.emitWithAck('room:leave', {})).toMatchObject({
+        error: { code: 'RATE_LIMITED' },
+      });
+      expect(await answer(guest, 3000, 7)).toMatchObject({
+        ok: true,
+        attempts: 1,
+      });
+      const [question] = other.events.questions;
+      expect(question.gameId).not.toBe(start.gameId);
+      expect(
+        await other.host.emitWithAck('game:answer', {
+          ...payload,
+          gameId: question.gameId,
+          questionId: question.questionId,
+          answer: 9,
+        }),
+      ).toMatchObject({ ok: true, score: 1, attempts: 1 });
+      expect(await answer(host, 3049, 8)).toMatchObject({
+        error: { code: 'RATE_LIMITED' },
+      });
+      expect(await answer(host, 3050, 8)).toMatchObject({
+        ok: true,
+        score: 1,
+        attempts: 2,
+      });
+      at(33001);
+      await sync();
+      await checkConnection(other.host);
+      expect(a.states).toHaveLength(4);
+      expect(b.states).toEqual(a.states);
+      expect(a.finishes).toMatchObject([
+        { gameId: start.gameId, reason: 'SCORE' },
+      ]);
+      expect(other.events.states).toHaveLength(2);
+      expect(other.events.finishes).toMatchObject([
+        { gameId: question.gameId, reason: 'SCORE' },
+      ]);
+    });
+
+    it('keeps inactivity across invalid input, retries and a fresh socket after throttling', async () => {
+      const cookie = await account();
+      const { host, guest, b, room, start, answer, at, players, saved } =
+        await play(30, cookie);
+      expect(await answer(host, 5000, 7, 'once')).toMatchObject({
+        ok: true,
+        correct: false,
+      });
+      at(34000);
+      expect(await answer(host, 34000, 7, 'once')).toMatchObject({
+        error: { code: 'DUPLICATE_ATTEMPT' },
+      });
+      for (let i = 0; i < 19; i++)
+        expect(await host.emitWithAck('game:answer', {})).toMatchObject({
+          error: { code: 'INVALID_PAYLOAD' },
+        });
+      expect(await answer(host, 34000, 8)).toMatchObject({
+        error: { code: 'RATE_LIMITED' },
+      });
+      const disconnected = waitForRoomState(guest);
+      host.disconnect();
+      await disconnected;
+      const replacement = createSocket(cookie);
+      await connect(replacement);
+      expect(await resume(replacement, room.id, start.gameId)).toMatchObject({
+        ok: true,
+        state: {
+          phase: 'OVERTIME',
+          overtimeCount: 1,
+          players: players(0, 0, 1),
+        },
+      });
+      at(35001);
+      await checkConnection(guest);
+      expect(b.finishes).toMatchObject([
+        { reason: 'INACTIVITY', totalSeconds: 35, players: players(0, 0, 1) },
+      ]);
+      expect(await saved()).not.toBeNull();
+    });
+
+    it('loses an unfinished duel on application restart without saving a result', async () => {
+      const cookie = await account();
+      const { room, start, host, answer, save } = await play(30, cookie);
+      expect(await answer(host, 1000, 8)).toMatchObject({ ok: true, score: 1 });
+      await app.close();
+      jest.advanceTimersByTime(60000);
+      expect(save).not.toHaveBeenCalled();
+      jest.useRealTimers();
+      await startApp();
+      const replacement = createSocket(cookie);
+      await connect(replacement);
+      expect(await resume(replacement, room.id, start.gameId)).toMatchObject({
+        ok: false,
+        error: { code: 'GAME_NOT_FOUND' },
+      });
+      expect(await stored(start.gameId)).toBeNull();
+      expect(await replacement.emitWithAck('room:create')).toMatchObject({
+        ok: true,
+      });
     });
 
     it('draws after a silent regulation period', async () => {

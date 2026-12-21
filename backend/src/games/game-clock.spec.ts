@@ -448,6 +448,53 @@ describe('server match clock', () => {
     },
   );
 
+  it('keeps one timer through 100 active ties and rejects the old match after a rematch', async () => {
+    const { clock, room, games, receive, tick, publish, start, id } = setup();
+    for (let period = 1; period <= 100; period++) {
+      const end = 30000 + (period - 1) * 5000;
+      expect(receive(end)).toBeDefined();
+      tick(end + 1);
+      clock.publishConnection(room);
+      expect(publish).toHaveBeenCalledTimes(1 + period * 3);
+      expect(publish).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          phase: 'OVERTIME',
+          overtimeCount: period,
+          periodEndsAt: 100000 + end + 5000,
+        }),
+      );
+      expect(jest.getTimerCount()).toBe(1);
+    }
+    receive(530000, 'a', true);
+    tick(530001);
+    expect(publish).toHaveBeenCalledTimes(303);
+    expect(jest.getTimerCount()).toBe(0);
+    expect(games.prepareRematch(room)).toBe(true);
+    const newId = start();
+    const bind = jest.fn(() => true);
+    expect(await clock.resume(room, id, 'a', bind)).toBeUndefined();
+    expect(bind).not.toHaveBeenCalled();
+    const submit = (gameId: string) =>
+      clock.answer(
+        room,
+        'a',
+        { gameId, questionId: 'q', attemptId: 'retry', answer: 7 },
+        () => Promise.resolve(true),
+        () => true,
+      );
+    expect(await submit(id)).toMatchObject({
+      ok: false,
+      error: { code: 'GAME_NOT_FOUND' },
+    });
+    expect(await submit(newId)).toMatchObject({
+      ok: true,
+      attempts: 1,
+      score: 0,
+    });
+    expect(publish).toHaveBeenCalledTimes(305);
+    expect(jest.getTimerCount()).toBe(1);
+  });
+
   it('settles the previous period before a delayed disconnect', () => {
     const { receive, tick, room, clock, publish } = setup();
     receive(30000);

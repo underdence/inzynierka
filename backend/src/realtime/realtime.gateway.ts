@@ -32,6 +32,9 @@ import { RoomStatus } from '../rooms/room-status';
 
 import { COUNTDOWN_SECONDS } from '../games/game-rules';
 
+const EVENT_BURST = 20;
+const REFILL_MS = 50;
+
 interface Countdown {
   room: Room;
   gameId: string;
@@ -108,6 +111,30 @@ export class RealtimeGateway
   }
 
   handleConnection(client: Socket): void {
+    // Keep the budget on this socket only, before handlers start session lookups.
+    let tokens = EVENT_BURST;
+    let last = performance.now();
+    client.use((packet, next) => {
+      const now = performance.now();
+      tokens = Math.min(
+        EVENT_BURST,
+        tokens + Math.max(0, now - last) / REFILL_MS,
+      );
+      last = now;
+      if (tokens >= 1) {
+        tokens--;
+        next();
+        return;
+      }
+      const ack: unknown = packet.at(-1);
+      if (typeof ack === 'function')
+        ack(
+          rejectAnswer(
+            'RATE_LIMITED',
+            'Zbyt wiele zdarzeń. Spróbuj ponownie za chwilę.',
+          ),
+        );
+    });
     this.logger.log(`Połączono klienta: ${client.id}`);
   }
 
