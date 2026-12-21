@@ -99,6 +99,12 @@ export class GameLifecycle {
     )
       return;
 
+    return this.cancelCountdown(room, game.gameId);
+  }
+
+  cancelCountdown(room: Room, gameId: string) {
+    const game = this.games.get(room.id)?.state;
+    if (game?.phase !== 'COUNTDOWN' || game.gameId !== gameId) return;
     this.games.delete(room.id);
     if (room.status !== RoomStatus.CLOSED) resetReadiness(room);
     return { gameId: game.gameId, phase: 'CANCELLED' as const };

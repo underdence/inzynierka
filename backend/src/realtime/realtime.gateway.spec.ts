@@ -122,6 +122,69 @@ describe('RealtimeGateway - room:create', () => {
     expect(emit).not.toHaveBeenCalled();
   });
 
+  it.each([
+    'destroy',
+    'disconnect',
+    'revoked',
+    'missing channel',
+    'disconnect during validation',
+  ])('clears countdown on %s', async (mode) => {
+    jest.useFakeTimers();
+    try {
+      await gateway.handleRoomCreate(client);
+      const room = store.get([...store.getOccupiedCodes()][0])!;
+      const channel = 'room:' + room.id;
+      client.rooms.add(channel);
+      const guest = {
+        connected: true,
+        handshake: client.handshake,
+        nsp: client.nsp,
+        join,
+        id: 'guest',
+        rooms: new Set([channel]),
+      } as unknown as Socket;
+      Object.assign(client.nsp, {
+        sockets: new Map([
+          [client.id, client],
+          [guest.id, guest],
+        ]),
+        adapter: {
+          rooms: new Map([[channel, new Set([client.id, guest.id])]]),
+        },
+      });
+      const second = { ...player, id: 'player-2' };
+      resolve.mockResolvedValueOnce(second);
+      await gateway.handleRoomJoin(guest, { code: room.code });
+      await gateway.handleRoomReady(client, { isReady: true });
+      resolve.mockResolvedValueOnce(second);
+      if (mode === 'revoked')
+        resolve.mockRejectedValueOnce(new UnauthorizedException());
+      if (mode === 'missing channel') client.rooms.delete(channel);
+      if (mode === 'disconnect during validation')
+        resolve.mockImplementationOnce(() => {
+          expect(roomsService.games.isCountingDown(room)).toBe(true);
+          gateway.handleDisconnect(client);
+          return Promise.resolve(player);
+        });
+      await gateway.handleRoomReady(guest, { isReady: true });
+      if (mode !== 'destroy' && mode !== 'disconnect')
+        expect(emit).not.toHaveBeenCalledWith('game:start', expect.anything());
+      else {
+        expect(jest.getTimerCount()).toBe(1);
+        if (mode === 'destroy') gateway.onModuleDestroy();
+        else gateway.handleDisconnect(guest);
+      }
+      expect(jest.getTimerCount()).toBe(0);
+      jest.advanceTimersByTime(3100);
+      expect(room.status).toBe(RoomStatus.WAITING);
+      expect(room.players.map((p) => p.isReady)).toEqual([false, false]);
+      expect(roomsService.games.isCountingDown(room)).toBe(false);
+      expect(emit).not.toHaveBeenCalledWith('game:state', expect.anything());
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   it('should reject an unauthorized player', async () => {
     resolve.mockRejectedValue(new UnauthorizedException());
 

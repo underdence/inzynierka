@@ -522,14 +522,30 @@ describe('Rooms (e2e)', () => {
     return ack.room;
   }
 
+  function gameEvents(socket: Socket) {
+    const starts: {
+      gameId: string;
+      serverNow: number;
+      startsAt: number;
+      periodEndsAt: number;
+    }[] = [];
+    const states: unknown[] = [];
+    const cancellations: unknown[] = [];
+    socket.on('game:start', (value) => starts.push(value));
+    socket.on('game:state', (value) => states.push(value));
+    socket.on('game:cancelled', (value) => cancellations.push(value));
+    return { starts, states, cancellations };
+  }
+
   async function readyRoom() {
     const { host, guest } = await fullRoom();
+    const events = gameEvents(host);
     await changeLobby(host, guest, host, 'room:ready', { isReady: true });
     const room = await changeLobby(host, guest, guest, 'room:ready', {
       isReady: true,
     });
     expect(room.canStart).toBe(true);
-    return { host, guest, room };
+    return { host, guest, room, events };
   }
 
   describe('lobby readiness', () => {
@@ -537,6 +553,7 @@ describe('Rooms (e2e)', () => {
       const { host, guest } = await fullRoom();
       const hostStates = recordStates(host);
       const guestStates = recordStates(guest);
+      const games = [gameEvents(host), gameEvents(guest)];
       const acks: unknown[] = await Promise.all(
         [host, guest].map(
           (socket) =>
@@ -551,6 +568,8 @@ describe('Rooms (e2e)', () => {
         { status: 'READY', canStart: true },
       ]);
       expect(guestStates).toEqual(hostStates);
+      expect(games[0].starts).toHaveLength(1);
+      expect(games[0]).toEqual(games[1]);
       expect(acks).toEqual(
         expect.arrayContaining(hostStates.map((room) => ({ ok: true, room }))),
       );
@@ -589,7 +608,11 @@ describe('Rooms (e2e)', () => {
         const states = [recordStates(host), recordStates(guest)];
         const ready = (sender: Socket, isReady: boolean) =>
           changeLobby(host, guest, sender, 'room:ready', { isReady });
+        const events = gameEvents(first);
+        const other = gameEvents(second);
+        first.emit('game:start', { gameId: 'fake' });
         const waiting = await ready(first, true);
+        expect(events.starts).toHaveLength(0);
         expect(waiting).toEqual({
           ...room,
           players: room.players.map((member) => ({
@@ -609,10 +632,64 @@ describe('Rooms (e2e)', () => {
             .timeout(3000)
             .emitWithAck('room:ready', { isReady: true }),
         ).toEqual({ ok: true, room: both });
-        expect(await ready(second, false)).toEqual(waiting);
-        expect(await ready(second, true)).toEqual(both);
+        for (const ack of [
+          await second
+            .timeout(3000)
+            .emitWithAck('room:ready', { isReady: false }),
+          await first.timeout(3000).emitWithAck('room:settings', {
+            difficulty: 'hard',
+            durationSeconds: 90,
+          }),
+        ])
+          expect(ack).toMatchObject({
+            ok: false,
+            error: { code: 'INVALID_STATE' },
+          });
+        expect(events.starts).toHaveLength(1);
+        const [start] = events.starts;
+        expect(start).toEqual({
+          gameId: expect.any(String),
+          phase: 'COUNTDOWN',
+          version: 1,
+          ...room.settings,
+          overtimeCount: 0,
+          serverNow: expect.any(Number),
+          startsAt: start.serverNow + 3000,
+          periodEndsAt: start.startsAt + room.settings.durationSeconds * 1000,
+          players: room.players.map(({ id }) => ({
+            id,
+            score: 0,
+            attempts: 0,
+          })),
+        });
+        expect(other).toEqual(events);
+        await Promise.all(
+          [first, second].map(
+            (socket) =>
+              new Promise<void>((resolve) =>
+                socket.once('game:state', () => resolve()),
+              ),
+          ),
+        );
+        await Promise.all([checkConnection(first), checkConnection(second)]);
+        expect(events.states).toEqual([
+          {
+            ...start,
+            phase: 'ACTIVE',
+            version: 2,
+            serverNow: expect.any(Number),
+          },
+        ]);
+        expect(
+          (events.states[0] as { serverNow: number }).serverNow,
+        ).toBeGreaterThanOrEqual(start.startsAt);
+        expect(other).toEqual(events);
         for (const received of states)
-          expect(received).toEqual([waiting, both, waiting, both]);
+          expect(received).toEqual([
+            waiting,
+            both,
+            { ...both, status: 'PLAYING', canStart: false },
+          ]);
       },
     );
 
@@ -641,7 +718,10 @@ describe('Rooms (e2e)', () => {
     });
 
     it('only resets readiness on a valid change by the host', async () => {
-      const { host, guest, room } = await readyRoom();
+      const { host, guest } = await fullRoom();
+      const room = await changeLobby(host, guest, guest, 'room:ready', {
+        isReady: true,
+      });
       const states = [recordStates(host), recordStates(guest)];
       const settings = { difficulty: 'hard', durationSeconds: 90 };
       expect(
@@ -679,7 +759,7 @@ describe('Rooms (e2e)', () => {
 
   describe('lobby departures', () => {
     it('keeps only the host waiting when the guest leaves', async () => {
-      const { host, guest, room } = await readyRoom();
+      const { host, guest, room, events } = await readyRoom();
       const states = recordStates(guest);
       const [state, ack] = await Promise.all([
         waitForRoomState(host),
@@ -695,6 +775,9 @@ describe('Rooms (e2e)', () => {
         canStart: false,
       });
       expect(await members(room)).toEqual(new Set([host.id]));
+      expect(events.cancellations).toEqual([
+        { gameId: events.starts[0].gameId, reason: 'PLAYER_LEFT' },
+      ]);
       await checkConnection(guest);
       expect(states).toEqual([]);
     });
@@ -730,6 +813,7 @@ describe('Rooms (e2e)', () => {
         const { host, guest, room } = await readyRoom();
         const [departing, remaining] =
           role === 'HOST' ? [host, guest] : [guest, host];
+        const events = gameEvents(remaining);
         const state = waitForRoomState(remaining);
         departing.disconnect();
         expect(await state).toEqual({
@@ -739,9 +823,12 @@ describe('Rooms (e2e)', () => {
           players: room.players.map((player) =>
             player.role === role
               ? { ...player, isConnected: false, isReady: false }
-              : player,
+              : { ...player, isReady: false },
           ),
         });
+        expect(events.cancellations).toEqual([
+          { gameId: expect.any(String), reason: 'DISCONNECTED' },
+        ]);
         expect(await members(room)).toEqual(new Set([remaining.id]));
       },
     );
