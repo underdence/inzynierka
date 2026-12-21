@@ -26,6 +26,7 @@ describe('RealtimeGateway - room:create', () => {
 
   const client = {
     id: 'socket-1',
+    rooms: new Set<string>(),
     connected: true,
     handshake: {
       headers: {
@@ -40,6 +41,7 @@ describe('RealtimeGateway - room:create', () => {
 
   beforeEach(() => {
     jest.resetAllMocks();
+    client.rooms.clear();
 
     resolve.mockResolvedValue(player);
     join.mockResolvedValue(undefined);
@@ -96,6 +98,28 @@ describe('RealtimeGateway - room:create', () => {
         players: room!.players,
       }),
     );
+  });
+
+  it('rechecks the session and socket channel before changing readiness', async () => {
+    await gateway.handleRoomCreate(client);
+    emit.mockClear();
+    const [code] = store.getOccupiedCodes();
+    const room = store.get(code!)!;
+    const ready = () => gateway.handleRoomReady(client, { isReady: true });
+    await expect(ready()).resolves.toMatchObject({
+      error: { code: 'NOT_IN_ROOM' },
+    });
+    client.rooms.add('room:' + room.id);
+    resolve.mockResolvedValueOnce({ ...player, id: 'other' });
+    await expect(ready()).resolves.toMatchObject({
+      error: { code: 'NOT_IN_ROOM' },
+    });
+    resolve.mockRejectedValueOnce(new UnauthorizedException());
+    await expect(ready()).resolves.toMatchObject({
+      error: { code: 'UNAUTHORIZED' },
+    });
+    expect(room.players[0]?.isReady).toBe(false);
+    expect(emit).not.toHaveBeenCalled();
   });
 
   it('should reject an unauthorized player', async () => {

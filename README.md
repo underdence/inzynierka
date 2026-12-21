@@ -717,6 +717,7 @@ RoomSnapshot i zawiera:
 - status — aktualny stan pokoju;
 - players — listę uczestników wraz z rolami, gotowością i stanem połączenia;
 - hostId — identyfikator gospodarza;
+- settings — wspólny poziom trudności i czas gry w sekundach.
 - canStart — informację o gotowości pokoju do rozpoczęcia gry.
 
 Snapshot zawiera niezależną kopię tablicy uczestników i ich obiektów.
@@ -724,21 +725,13 @@ Wewnętrzne znaczniki czasu pokoju nie są udostępniane klientom.
 
 ### Komunikacja Socket.IO
 
-Po poprawnym wykonaniu room:create lub room:join backend rozsyła
+Po poprawnym wykonaniu `room:create` lub `room:join` backend rozsyła
 snapshot do wszystkich połączeń należących do kanału `room:<id>`.
 
 Potwierdzenie operacji `{ ok: true, room }` zawiera ten sam snapshot,
 który jest rozsyłany uczestnikom.
 
 Nieudane operacje nie powodują rozsyłania stanu pokoju.
-
-### Uprawnienia gospodarza
-
-Rozpoczęcie pojedynku jest przewidziane wyłącznie dla gospodarza
-pokoju w stanie READY.
-
-Pole canStart określa gotowość pokoju, a nie indywidualne
-uprawnienia odbiorcy.
 
 ### Testy
 
@@ -748,10 +741,53 @@ synchronizacji pomiędzy dwoma klientami Socket.IO.
 Rozszerzono istniejące testy gatewaya o sprawdzanie kanału,
 zawartości zdarzenia oraz braku emisji przy nieudanych operacjach.
 
+## Gotowość graczy i ustawienia lobby
+
+Backend obsługuje zdarzenia `room:ready` i `room:settings` w namespace
+`/realtime`. W stanach `WAITING` i `READY` uczestnik korzysta z tego samego
+połączenia, przez które utworzył pokój lub do niego dołączył. Serwer
+sprawdza sesję gracza i przypisanie połączenia do kanału `room:<id>`.
+
+### Komunikacja Socket.IO
+
+- `room:ready` przyjmuje `{ isReady: true }` lub `{ isReady: false }`.
+  Każdy gracz może zgłosić lub cofnąć tylko własną gotowość.
+- `room:settings` przyjmuje oba pola, np. `{ difficulty: "medium", durationSeconds: 60 }`.
+  Tylko HOST może wybrać poziom `easy`, `medium` lub `hard` i czas 30, 60 lub 90 sekund.
+  Nowy pokój ma poziom `easy` i czas 30 sekund. Zmiana któregokolwiek
+  ustawienia zeruje gotowość obu graczy.
+
+Gdy dwóch różnych graczy jest połączonych i gotowych, pokój przechodzi
+do `READY`, a `canStart` ma wartość `true` dla obu klientów. Cofnięcie
+gotowości przywraca `WAITING` i `canStart: false`.
+
+Serwer potwierdza operację przez `{ ok: true, room }`. Po zmianie rozsyła
+ten sam stan przez `room:state`. Powtórzenie aktualnej deklaracji lub
+ustawień zwraca potwierdzenie bez ponownej emisji i bez resetu gotowości.
+
+### Obsługa błędów
+
+Odrzucone żądanie zwraca `{ ok: false, error: { code, message } }`.
+
+- `UNAUTHORIZED` — sesja wygasła lub została unieważniona.
+- `NOT_IN_ROOM` — połączenie nie należy do aktywnego uczestnika pokoju.
+- `NOT_HOST` — gość próbuje zmienić ustawienia.
+- `INVALID_PAYLOAD` — błędny typ gotowości lub nieprawidłowe ustawienia.
+- `INVALID_STATE` — stan pokoju nie pozwala na zmianę.
+- `ROOM_OPERATION_PENDING` — na tym połączeniu trwa już operacja na pokoju.
+- `INTERNAL_ERROR` — serwer nie zdołał obsłużyć żądania.
+
+### Testy
+
+Testy E2E w `backend/test/rooms.e2e-spec.ts` porównują stan obu klientów
+przy obu kolejnościach zgłoszeń i przy równoczesnej deklaracji. Sprawdzają
+także cofnięcie gotowości, reset po zmianie ustawień i odrzucenie żądania
+z drugiego połączenia tej samej sesji.
+
 ### Ograniczenia
 
-Zmiana gotowości uczestników i serwerowa weryfikacja uprawnień
-do rozpoczęcia pojedynku nie są jeszcze zaimplementowane.
+Stan `READY` sygnalizuje gotowość pokoju. Backend nie uruchamia jeszcze
+odliczania ani pojedynku.
 
 ## Opuszczanie i wygasanie pokojów
 

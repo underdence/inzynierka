@@ -248,6 +248,114 @@ describe('RoomsService', () => {
     });
   });
 
+  describe('updateLobby', () => {
+    function lobby() {
+      const room = service.createRoom(player);
+      const guest = { id: 'guest', nickname: 'Guest' };
+      service.joinRoom(room.code, guest);
+      const hostConnection = {
+        roomCode: room.code,
+        roomId: room.id,
+        playerId: player.id,
+      };
+      const guestConnection = { ...hostConnection, playerId: guest.id };
+      return { room, hostConnection, guestConnection };
+    }
+
+    it.each([true, false])(
+      'handles both readiness orders (host first: %s)',
+      (hostFirst) => {
+        const { room, hostConnection, guestConnection } = lobby();
+        const [first, second] = hostFirst
+          ? ([hostConnection, guestConnection] as const)
+          : ([guestConnection, hostConnection] as const);
+        service.updateLobby(first, 'ready', { isReady: true });
+        expect(room.status).toBe(RoomStatus.WAITING);
+        service.updateLobby(second, 'ready', { isReady: true });
+        expect(service.getRoomSnapshot(room)).toMatchObject({
+          status: RoomStatus.READY,
+          canStart: true,
+        });
+        room.lastActivityAt -= 1000;
+        const before = structuredClone(room);
+        expect(
+          service.updateLobby(first, 'ready', { isReady: true }),
+        ).toMatchObject({ ok: true, changed: false });
+        expect(room).toEqual(before);
+        service.updateLobby(first, 'ready', { isReady: false });
+        expect(service.getRoomSnapshot(room)).toMatchObject({
+          status: RoomStatus.WAITING,
+          canStart: false,
+        });
+      },
+    );
+
+    it.each([RoomStatus.PLAYING, RoomStatus.FINISHED])(
+      'locks both actions in %s',
+      (status) => {
+        const { room, hostConnection } = lobby();
+        room.status = status;
+        const before = structuredClone(room);
+        for (const action of ['ready', 'settings'] as const) {
+          expect(
+            service.updateLobby(hostConnection, action, {
+              isReady: true,
+              difficulty: 'hard',
+              durationSeconds: 90,
+            }),
+          ).toMatchObject({ ok: false, error: { code: 'INVALID_STATE' } });
+        }
+        expect(room).toEqual(before);
+      },
+    );
+
+    it('rejects stale room IDs, non-members and disconnected players', () => {
+      const { room, hostConnection } = lobby();
+      for (const connection of [
+        { ...hostConnection, roomId: 'old' },
+        { ...hostConnection, playerId: 'other' },
+        hostConnection,
+      ]) {
+        if (connection === hostConnection)
+          service.disconnectPlayer(room.code, player.id);
+        expect(
+          service.updateLobby(connection, 'ready', { isReady: true }),
+        ).toMatchObject({ ok: false, error: { code: 'NOT_IN_ROOM' } });
+      }
+      expect(room.players.every((member) => !member.isReady)).toBe(true);
+    });
+
+    it('requires distinct connected players even for a READY snapshot', () => {
+      const { room, hostConnection, guestConnection } = lobby();
+      service.updateLobby(hostConnection, 'ready', { isReady: true });
+      service.updateLobby(guestConnection, 'ready', { isReady: true });
+      room.players[1]!.isConnected = false;
+      expect(service.getRoomSnapshot(room).canStart).toBe(false);
+      room.players[1]!.isConnected = true;
+      room.players[1]!.id = player.id;
+      expect(service.getRoomSnapshot(room).canStart).toBe(false);
+    });
+
+    it.each([
+      { difficulty: 'medium', durationSeconds: 30 },
+      { difficulty: 'easy', durationSeconds: 60 },
+    ])('resets both players on a single setting change %j', (settings) => {
+      const { room, hostConnection, guestConnection } = lobby();
+      service.updateLobby(hostConnection, 'ready', { isReady: true });
+      service.updateLobby(guestConnection, 'ready', { isReady: true });
+      const snapshot = service.getRoomSnapshot(room);
+      snapshot.settings.durationSeconds = 90;
+      expect(room.settings.durationSeconds).toBe(30);
+      service.updateLobby(hostConnection, 'settings', settings);
+      expect(room.settings).toEqual(settings);
+      expect(room.status).toBe(RoomStatus.WAITING);
+      expect(room.players.map((member) => member.isReady)).toEqual([
+        false,
+        false,
+      ]);
+    });
+  });
+
   describe('getRoomSnapshot', () => {
     const guest = {
       id: 'player-2',
@@ -265,6 +373,7 @@ describe('RoomsService', () => {
         code: room.code,
         status: RoomStatus.WAITING,
         players: room.players,
+        settings: { difficulty: 'easy', durationSeconds: 30 },
         hostId: player.id,
         canStart: false,
       });

@@ -1,3 +1,5 @@
+import { isRoomReady } from './room-readiness';
+import { isRoomSettings } from './room-settings';
 import { Injectable } from '@nestjs/common';
 import { RoomStoreService } from './room-store.service';
 import { randomUUID } from 'node:crypto';
@@ -13,6 +15,10 @@ import {
   ROOM_CODE_ALPHABET,
 } from './room.constants';
 
+type LobbyResult =
+  | { ok: true; room: Room; changed: boolean }
+  | { ok: false; error: { code: string; message: string } };
+
 @Injectable()
 export class RoomsService {
   constructor(private readonly roomStore: RoomStoreService) {}
@@ -23,6 +29,7 @@ export class RoomsService {
       id: randomUUID(),
       code: this.roomStore.generateCode(),
       status: RoomStatus.WAITING,
+      settings: { difficulty: 'easy', durationSeconds: 30 },
       players: [
         {
           id: player.id,
@@ -84,6 +91,90 @@ export class RoomsService {
     return room;
   }
 
+  updateLobby(
+    connection: { roomCode: string; roomId: string; playerId: string },
+    action: 'ready' | 'settings',
+    payload: unknown,
+  ): LobbyResult {
+    const room = this.roomStore.get(connection.roomCode);
+    const player = room?.players.find(
+      (member) => member.id === connection.playerId,
+    );
+    if (!room || room.id !== connection.roomId || !player?.isConnected) {
+      return {
+        ok: false,
+        error: {
+          code: 'NOT_IN_ROOM',
+          message: 'Brak aktywnego połączenia z pokojem.',
+        },
+      };
+    }
+    if (
+      room.status !== RoomStatus.WAITING &&
+      room.status !== RoomStatus.READY
+    ) {
+      return {
+        ok: false,
+        error: {
+          code: 'INVALID_STATE',
+          message: 'Zmiany są dostępne tylko w lobby.',
+        },
+      };
+    }
+
+    if (action === 'ready') {
+      if (
+        typeof payload !== 'object' ||
+        payload === null ||
+        !('isReady' in payload) ||
+        typeof payload.isReady !== 'boolean'
+      ) {
+        return {
+          ok: false,
+          error: {
+            code: 'INVALID_PAYLOAD',
+            message: 'Pole isReady musi mieć wartość true lub false.',
+          },
+        };
+      }
+      if (player.isReady === payload.isReady)
+        return { ok: true, room, changed: false };
+      player.isReady = payload.isReady;
+    } else {
+      if (player.role !== RoomRole.HOST) {
+        return {
+          ok: false,
+          error: {
+            code: 'NOT_HOST',
+            message: 'Tylko gospodarz może zmienić ustawienia.',
+          },
+        };
+      }
+      if (!isRoomSettings(payload)) {
+        return {
+          ok: false,
+          error: {
+            code: 'INVALID_PAYLOAD',
+            message: 'Nieprawidłowy poziom trudności lub czas gry.',
+          },
+        };
+      }
+      const { difficulty, durationSeconds } = payload;
+      if (
+        room.settings.difficulty === difficulty &&
+        room.settings.durationSeconds === durationSeconds
+      ) {
+        return { ok: true, room, changed: false };
+      }
+      room.settings = { difficulty, durationSeconds };
+      for (const member of room.players) member.isReady = false;
+    }
+
+    room.status = isRoomReady(room) ? RoomStatus.READY : RoomStatus.WAITING;
+    room.lastActivityAt = Date.now();
+    return { ok: true, room, changed: true };
+  }
+
   rollbackJoin(code: string, playerId: string, roomId?: string): void {
     const room = this.roomStore.get(code);
 
@@ -117,9 +208,10 @@ export class RoomsService {
       id: room.id,
       code: room.code,
       status: room.status,
+      settings: { ...room.settings },
       players: room.players.map((player) => ({ ...player })),
       hostId: host.id,
-      canStart: room.status === RoomStatus.READY,
+      canStart: room.status === RoomStatus.READY && isRoomReady(room),
     };
   }
 
