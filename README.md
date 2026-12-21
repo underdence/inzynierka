@@ -775,11 +775,11 @@ sprawdza sesję gracza i przypisanie połączenia do kanału `room:<id>`.
   ustawienia zeruje gotowość obu graczy.
 
 Gdy dwóch różnych graczy jest połączonych i gotowych, pokój przechodzi
-do `READY`, a `canStart` ma wartość `true` dla obu klientów. Cofnięcie
-gotowości przywraca `WAITING` i `canStart: false`.
+do `READY`, a `canStart` ma wartość `true` dla obu klientów. Gotowość
+można cofnąć tylko przed rozpoczęciem odliczania.
 
 Serwer potwierdza operację przez `{ ok: true, room }`. Po zmianie rozsyła
-ten sam stan przez `room:state`. Powtórzenie aktualnej deklaracji lub
+ten sam stan przez `room:state`. Przed odliczaniem powtórzenie deklaracji lub
 ustawień zwraca potwierdzenie bez ponownej emisji i bez resetu gotowości.
 
 ### Obsługa błędów
@@ -798,13 +798,47 @@ Odrzucone żądanie zwraca `{ ok: false, error: { code, message } }`.
 
 Testy E2E w `backend/test/rooms.e2e-spec.ts` porównują stan obu klientów
 przy obu kolejnościach zgłoszeń i przy równoczesnej deklaracji. Sprawdzają
-także cofnięcie gotowości, reset po zmianie ustawień i odrzucenie żądania
+także blokadę cofania gotowości, reset po zmianie ustawień i odrzucenie żądania
 z drugiego połączenia tej samej sesji.
 
-### Ograniczenia
+## Automatyczny start pojedynku
 
-Stan `READY` sygnalizuje gotowość pokoju. Backend nie uruchamia jeszcze
-odliczania ani pojedynku.
+Backend rozpoczyna trzysekundowe odliczanie po drugiej deklaracji
+gotowości. Serwer rezerwuje jeden `gameId` dla pokoju, ponownie sprawdza
+sesję pierwszego gracza i potwierdza obecność obu uczestników w kanale
+`room:<id>`. Kolejność zgłoszeń HOST i GUEST jest dowolna.
+
+### Komunikacja Socket.IO
+
+1. Po `room:state` ze stanem `READY` serwer wysyła obu graczom `game:start`
+   z fazą `COUNTDOWN` i wersją 1. Tylko serwer wysyła to zdarzenie.
+2. Po 3 s serwer sprawdza połączenia i gotowość obu graczy. Wysyła
+   `game:state` z fazą `ACTIVE`, wersją 2 i wynikiem 0–0, a następnie
+   `room:state` ze stanem `PLAYING`.
+
+Oba zdarzenia meczu zawierają `gameId`, `phase`, `version`, `difficulty`,
+`durationSeconds`, `overtimeCount` i listę `players` z polami `id`, `score`
+i `attempts`. Czasy są podane w milisekundach od epoki Unix. `serverNow`
+oznacza czas serwera, `startsAt` wspólny termin startu, a `periodEndsAt`
+koniec czasu podstawowego.
+
+Podczas odliczania ponowne `room:ready` z `{ isReady: true }` zwraca
+`{ ok: true, room }` bez kolejnego startu. Próba cofnięcia gotowości
+lub zmiany ustawień zwraca błąd `INVALID_STATE`.
+
+Przy anulowaniu odliczania serwer zatrzymuje timer i wysyła
+`game:cancelled` z polami `gameId` i `reason`, a następnie `room:state`.
+Powodem jest rozłączenie (`DISCONNECTED`), wyjście (`PLAYER_LEFT`)
+lub wygaśnięcie pokoju (`ROOM_EXPIRED`). Po rozłączeniu pokój wraca
+do `WAITING` i obaj gracze muszą ponownie zgłosić gotowość.
+
+### Testy
+
+Testy w `backend/test/rooms.e2e-spec.ts` porównują identyfikator meczu,
+ustawienia i czasy obu klientów. Sprawdzają też pojedynczy start,
+blokadę zmian i anulowanie odliczania. Testy jednostkowe w
+`backend/src/realtime/realtime.gateway.spec.ts` obejmują utratę sesji,
+rozłączenie podczas weryfikacji i usuwanie timerów przy zamykaniu modułu.
 
 ## Opuszczanie i wygasanie pokojów
 
@@ -874,7 +908,7 @@ Testy obejmują opuszczanie pokojów, rozłączenia, wygasanie,
 czyszczenie kanałów, zarządzanie timerem, równoczesne operacje
 oraz zabezpieczenia operacji asynchronicznych.
 
-Zestaw 17 testów E2E pokojów korzysta z rzeczywistych połączeń Socket.IO.
+Zestaw 23 testów E2E pokojów korzysta z rzeczywistych połączeń Socket.IO.
 Testy sprawdzają m.in. brak lub błędny kod, próbę wejścia trzeciej osoby
 i dwukrotne wysłanie `room:join` z jednego połączenia. Przy równoczesnych
 próbach zajęcia ostatniego miejsca tylko jeden gracz dołącza do pokoju.
@@ -963,4 +997,3 @@ npm test -- --runInBand game-rules.spec.ts game-lifecycle.spec.ts
 
 Maszyna stanów przyjmuje zdarzenia przekazane przez kod serwera.
 Sama nie mierzy czasu ani nie wysyła zdarzeń Socket.IO.
-Zgłoszenie gotowości przez `room:ready` nie uruchamia automatycznie odliczania.

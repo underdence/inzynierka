@@ -114,6 +114,16 @@ export class RoomsService {
       };
     }
     if (
+      this.games.isCountingDown(room) &&
+      action === 'ready' &&
+      player.isReady &&
+      typeof payload === 'object' &&
+      payload !== null &&
+      'isReady' in payload &&
+      payload.isReady === true
+    )
+      return { ok: true, room, changed: false };
+    if (
       this.games.isCountingDown(room) ||
       (room.status !== RoomStatus.WAITING && room.status !== RoomStatus.READY)
     ) {

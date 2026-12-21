@@ -27,6 +27,14 @@ import { Room } from '../rooms/room';
 import { RoomSnapshot } from '../rooms/room-snapshot';
 import { RoomStatus } from '../rooms/room-status';
 
+import { COUNTDOWN_SECONDS } from '../games/game-rules';
+
+interface Countdown {
+  room: Room;
+  gameId: string;
+  timer?: ReturnType<typeof setTimeout>;
+}
+
 @WebSocketGateway({
   namespace: '/realtime',
 })
@@ -44,6 +52,7 @@ export class RealtimeGateway
     { playerId: string; roomCode: string; roomId: string }
   >();
   private readonly pendingRoomOperations = new Set<string>();
+  private readonly countdowns = new Map<string, Countdown>();
   private cleanupTimer?: ReturnType<typeof setInterval>;
 
   constructor(
@@ -119,6 +128,7 @@ export class RealtimeGateway
       return;
     }
 
+    this.cancelCountdown(client.nsp, room, 'DISCONNECTED');
     this.broadcastRoomState(client, room);
   }
 
@@ -550,6 +560,18 @@ export class RealtimeGateway
 
       const result = this.roomsService.updateLobby(connection, action, payload);
       if (!result.ok) return result;
+      if (result.changed && result.room.status === RoomStatus.READY) {
+        const room = await this.startGame(client, result.room);
+        if (room) return { ok: true, room };
+
+        return {
+          ok: false,
+          error: {
+            code: 'INVALID_STATE',
+            message: 'Nie udało się rozpocząć odliczania.',
+          },
+        };
+      }
       return {
         ok: true,
         room: result.changed
@@ -579,6 +601,123 @@ export class RealtimeGateway
       };
     } finally {
       this.pendingRoomOperations.delete(client.id);
+    }
+  }
+
+  private participants(namespace: Namespace, room: Room) {
+    const channel = 'room:' + room.id;
+    const ids = namespace.adapter.rooms.get(channel);
+    if (!ids || ids.size !== room.players.length) return;
+    const remaining = new Set(room.players.map((p) => p.id));
+    const sockets: Socket[] = [];
+    for (const id of ids) {
+      const socket = namespace.sockets.get(id);
+      const binding = this.roomConnections.get(id);
+      if (
+        !socket?.connected ||
+        !socket.rooms.has(channel) ||
+        binding?.roomId !== room.id ||
+        binding.roomCode !== room.code ||
+        !remaining.delete(binding.playerId)
+      )
+        return;
+      sockets.push(socket);
+    }
+    return sockets;
+  }
+
+  private cancelCountdown(namespace: Namespace, room: Room, reason: string) {
+    const pending = this.countdowns.get(room.id);
+    if (!pending) return;
+    this.countdowns.delete(room.id);
+    this.roomsService.games.cancelCountdown(room, pending.gameId);
+    if (pending.timer) {
+      clearTimeout(pending.timer);
+      namespace
+        .to('room:' + room.id)
+        .emit('game:cancelled', { gameId: pending.gameId, reason });
+    }
+  }
+
+  private async startGame(client: Socket, room: Room) {
+    const games = this.roomsService.games;
+    const game = games.startCountdown(room);
+    if (!game) return;
+    const { gameId } = game;
+    const namespace = client.nsp;
+    const pending: Countdown = { room, gameId };
+    this.countdowns.set(room.id, pending);
+    // The sender was authenticated in updateLobby. Recheck the first player
+    // under the reservation, then verify both bindings again after the await.
+    try {
+      const peer = this.participants(namespace, room)?.find(
+        (s) => s !== client,
+      );
+      if (!peer) return;
+      const cookies = parse(peer.handshake.headers.cookie ?? '');
+      const identity = await this.playerIdentityService.resolve(
+        cookies.math_duel_session,
+        cookies.math_duel_guest,
+      );
+      if (
+        this.countdowns.get(room.id) !== pending ||
+        this.roomConnections.get(peer.id)?.playerId !== identity.id ||
+        !this.participants(namespace, room)?.includes(peer) ||
+        games.reconcileCountdown(room)
+      )
+        return;
+
+      const serverNow = Date.now();
+      const startsAt = serverNow + COUNTDOWN_SECONDS * 1000;
+      const state = {
+        gameId,
+        ...game.settings,
+        serverNow,
+        startsAt,
+        periodEndsAt: startsAt + game.settings.durationSeconds * 1000,
+        overtimeCount: game.overtimeCount,
+        players: game.players.map(({ id, score, attempts }) => ({
+          id,
+          score,
+          attempts,
+        })),
+      };
+      const activate = () => {
+        if (this.countdowns.get(room.id) !== pending) return;
+        const now = Date.now();
+        if (now < startsAt) {
+          pending.timer = setTimeout(activate, startsAt - now);
+          return;
+        }
+        const active =
+          this.participants(namespace, room) &&
+          games.countdownElapsed(room, gameId);
+        if (active?.phase !== 'ACTIVE') {
+          this.cancelCountdown(namespace, room, 'DISCONNECTED');
+        } else {
+          this.countdowns.delete(room.id);
+          namespace.to('room:' + room.id).emit('game:state', {
+            ...state,
+            serverNow: now,
+            phase: active.phase,
+            version: 2,
+          });
+        }
+        this.broadcastRoomState(client, room);
+      };
+      const snapshot = this.broadcastRoomState(client, room);
+      pending.timer = setTimeout(activate, COUNTDOWN_SECONDS * 1000);
+      namespace
+        .to('room:' + room.id)
+        .emit('game:start', { ...state, phase: game.phase, version: 1 });
+      return snapshot;
+    } catch (error) {
+      if (!(error instanceof UnauthorizedException)) throw error;
+    } finally {
+      if (!pending.timer && this.countdowns.get(room.id) === pending) {
+        this.cancelCountdown(namespace, room, 'INVALID_SESSION');
+        this.broadcastRoomState(client, room);
+      }
     }
   }
 
@@ -661,6 +800,7 @@ export class RealtimeGateway
         };
       }
 
+      this.cancelCountdown(client.nsp, room, 'PLAYER_LEFT');
       if (room.status === RoomStatus.CLOSED) {
         this.broadcastRoomState(client, room);
 
@@ -751,6 +891,7 @@ export class RealtimeGateway
     const expiredRooms = this.roomsService.collectExpiredRooms();
 
     for (const room of expiredRooms) {
+      this.cancelCountdown(namespace, room, 'ROOM_EXPIRED');
       namespace
         .to(`room:${room.id}`)
         .emit('room:state', this.roomsService.getRoomSnapshot(room));
@@ -766,6 +907,11 @@ export class RealtimeGateway
   }
 
   onModuleDestroy(): void {
+    for (const { room, gameId, timer } of this.countdowns.values()) {
+      if (timer) clearTimeout(timer);
+      this.roomsService.games.cancelCountdown(room, gameId);
+    }
+    this.countdowns.clear();
     if (this.cleanupTimer !== undefined) {
       clearInterval(this.cleanupTimer);
       this.cleanupTimer = undefined;
