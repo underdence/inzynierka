@@ -616,6 +616,8 @@ describe('Rooms (e2e)', () => {
           changeLobby(host, guest, sender, 'room:ready', { isReady });
         const events = gameEvents(first);
         const other = gameEvents(second);
+        const { host: outsider } = await createHostRoom();
+        const isolated = gameEvents(outsider);
         first.emit('game:start', { gameId: 'fake' });
         const waiting = await ready(first, true);
         expect(events.starts).toHaveLength(0);
@@ -794,6 +796,9 @@ describe('Rooms (e2e)', () => {
               answer: 999999,
             }),
           ).toMatchObject({ ok: true, correct: false, score: 1, attempts: 4 });
+          await Promise.all(
+            [host, guest, outsider].map((socket) => checkConnection(socket)),
+          );
           await request(app.getHttpServer())
             .post('/auth/logout')
             .set('Origin', origin)
@@ -803,15 +808,43 @@ describe('Rooms (e2e)', () => {
             error: { code: 'UNAUTHORIZED' },
           });
           await checkConnection(host);
-          expect(events.states[1]).toMatchObject({
-            gameId: start.gameId,
-            phase: 'OVERTIME',
-            version: 3,
-            overtimeCount: 1,
-            periodEndsAt:
-              start.startsAt + room.settings.durationSeconds * 1000 + 5000,
-          });
+          const progress = (
+            version: number,
+            score: number,
+            attempts: number,
+            peerScore: number,
+          ) => {
+            const overtime = version >= 7;
+            return {
+              ...start,
+              phase: overtime ? 'OVERTIME' : 'ACTIVE',
+              version,
+              serverNow: expect.any(Number),
+              overtimeCount: overtime ? 1 : 0,
+              periodEndsAt: start.periodEndsAt + (overtime ? 5000 : 0),
+              players: room.players.map(({ id, role: memberRole }) =>
+                memberRole === role
+                  ? { id, score, attempts }
+                  : { id, score: peerScore, attempts: peerScore },
+              ),
+            };
+          };
+          expect(events.states).toEqual([
+            progress(2, 0, 0, 0),
+            progress(3, 0, 1, 0),
+            progress(4, 0, 2, 0),
+            progress(5, 1, 3, 0),
+            progress(6, 1, 3, 1),
+            progress(7, 1, 3, 1),
+            progress(8, 1, 4, 1),
+          ]);
           expect(other.states).toEqual(events.states);
+          expect(isolated).toEqual({
+            starts: [],
+            states: [],
+            questions: [],
+            cancellations: [],
+          });
         } finally {
           now.mockRestore();
         }

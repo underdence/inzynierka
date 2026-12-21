@@ -953,6 +953,27 @@ dwaj klienci wysyłają odpowiedzi przez Socket.IO. Dwie błędne próby,
 powtórzenie jednej z nich i trafienie dają łącznie trzy ocenione próby,
 jeden punkt i przejście do drugiego pytania.
 
+## Synchronizacja punktacji
+
+Po każdej ocenionej odpowiedzi backend wysyła obu graczom w pokoju
+ten sam stan przez `game:state`. Pole `players` zawiera dla każdego gracza
+jego `id`, liczbę punktów (`score`) i liczbę ocenionych prób (`attempts`).
+
+Każda oceniona próba zwiększa `attempts` o 1. Za trafienie gracz otrzymuje
+1 punkt i prywatne `game:question` z kolejnym pytaniem. Po błędzie zachowuje
+dotychczasowe punkty i pytanie.
+
+W ramach jednego `gameId` pole `version` rośnie o 1 po każdej ocenie
+i na początku każdej dogrywki. Odrzucona próba, w tym duplikat,
+nie powoduje dodatkowej aktualizacji punktacji.
+
+### Testy
+
+Test w `backend/src/games/game-clock.spec.ts` sprawdza przebieg pojedynku
+z dwiema dogrywkami i wynikiem 3–2. Testy w `backend/test/rooms.e2e-spec.ts`
+porównują kolejne stany u obu graczy i sprawdzają, czy klient w innym
+pokoju nie otrzymuje zdarzeń tego meczu.
+
 ## Opuszczanie i wygasanie pokojów
 
 Backend obsługuje zdarzenie `room:leave` w namespace `/realtime`

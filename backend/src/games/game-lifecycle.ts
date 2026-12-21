@@ -210,17 +210,17 @@ export class GameLifecycle {
     if (questionAtReceipt !== questionId || !task || task.id !== questionId)
       return rejectAnswer('STALE_QUESTION', 'To nie jest bieżące pytanie.');
     const correct = answer === task.answer;
-    if (
-      !this.recordAttempt(room, gameId, {
-        playerId,
-        attemptId,
-        correct,
-        elapsedMs,
-      })
-    )
+    const game = this.recordAttempt(room, gameId, {
+      playerId,
+      attemptId,
+      correct,
+      elapsedMs,
+    });
+    if (!game)
       return rejectAnswer('INVALID_STATE', 'Nie można teraz odpowiedzieć.');
     return {
       ok: true as const,
+      game,
       attemptId,
       correct,
       score: player.score,

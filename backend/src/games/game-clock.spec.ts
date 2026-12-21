@@ -225,6 +225,49 @@ describe('server match clock', () => {
     expect(room.status).toBe(RoomStatus.FINISHED);
   });
 
+  it('keeps scores and progress through two ties and closes at 3-2', () => {
+    const { receive, tick, publish, room, id } = setup();
+    receive(2000, 'a', true);
+    receive(3000, 'b', false, 'miss');
+    expect(receive(4000, 'b', false, 'miss')).toBeUndefined();
+    receive(30000, 'b', true);
+    tick(30001);
+    receive(31000, 'a', true);
+    receive(35000, 'b', true);
+    tick(35001);
+    receive(37000, 'a', true);
+    const last = receive(40000, 'b', false);
+    expect(last?.players.map((p) => p.questionIndex)).toEqual([4, 3]);
+    expect(room.status).toBe(RoomStatus.PLAYING);
+    expect(receive(40001, 'b', true)).toBeUndefined();
+    expect(room.status).toBe(RoomStatus.FINISHED);
+    expect(publish.mock.calls.map(([state]) => state)).toEqual(
+      [
+        [0, 0, 0, 0, 0],
+        [0, 1, 1, 0, 0],
+        [0, 1, 1, 0, 1],
+        [0, 1, 1, 1, 2],
+        [1, 1, 1, 1, 2],
+        [1, 2, 2, 1, 2],
+        [1, 2, 2, 2, 3],
+        [2, 2, 2, 2, 3],
+        [2, 3, 3, 2, 3],
+        [2, 3, 3, 2, 4],
+      ].map(([overtimeCount, a, attemptsA, b, attemptsB], index) =>
+        expect.objectContaining({
+          gameId: id,
+          version: index + 2,
+          overtimeCount,
+          phase: overtimeCount ? 'OVERTIME' : 'ACTIVE',
+          players: [
+            { id: 'a', score: a, attempts: attemptsA },
+            { id: 'b', score: b, attempts: attemptsB },
+          ],
+        }),
+      ),
+    );
+  });
+
   describe.each(DURATIONS_SECONDS)('%i seconds', (duration) => {
     it.each([0, 1, 2])(
       'includes both players at boundary %i and catches up before the next receipt',
@@ -272,7 +315,7 @@ describe('server match clock', () => {
     jest.setSystemTime(Date.now() + 86400000);
     tick(42345);
     expect(publish.mock.calls.map(([state]) => state.periodEndsAt)).toEqual([
-      130000, 135000, 140000, 145000,
+      130000, 130000, 135000, 140000, 145000,
     ]);
     expect(receive(45000, 'a', true)?.overtimeCount).toBe(3);
     tick(45001);
@@ -307,7 +350,7 @@ describe('server match clock', () => {
     jest.spyOn(clock, 'now').mockReturnValueOnce(3210 + 30001);
     clock.beforeDisconnect(room);
     room.players[1].isConnected = false;
-    expect(publish).toHaveBeenCalledTimes(2);
+    expect(publish).toHaveBeenCalledTimes(3);
     tick(35001);
     expect(room.status).toBe(RoomStatus.FINISHED);
   });
@@ -324,7 +367,10 @@ describe('server match clock', () => {
     expect(games.prepareRematch(room)).toBe(true);
     start();
     stale();
-    expect(publish).toHaveBeenCalledTimes(3);
+    expect(publish).toHaveBeenCalledTimes(5);
+    expect(publish).toHaveBeenLastCalledWith(
+      expect.objectContaining({ version: 2 }),
+    );
     clock.destroy();
     expect(jest.getTimerCount()).toBe(0);
   });
