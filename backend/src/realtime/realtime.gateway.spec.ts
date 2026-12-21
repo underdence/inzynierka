@@ -447,7 +447,7 @@ describe('RealtimeGateway - room:create', () => {
     it('should rollback the guest when joining fails', async () => {
       const room = roomsService.createRoom(host);
 
-      join.mockRejectedValue(new Error('Join failed'));
+      join.mockRejectedValueOnce(new Error('Join failed'));
 
       const result = await gateway.handleRoomJoin(client, {
         code: room.code,
@@ -462,6 +462,10 @@ describe('RealtimeGateway - room:create', () => {
       expect(store.get(room.code)?.players).toHaveLength(1);
       expect(room.players[0]?.id).toBe(host.id);
       expect(emit).not.toHaveBeenCalled();
+      expect(
+        await gateway.handleRoomJoin(client, { code: room.code }),
+      ).toMatchObject({ ok: true });
+      expect(room.players).toHaveLength(2);
     });
   });
 
