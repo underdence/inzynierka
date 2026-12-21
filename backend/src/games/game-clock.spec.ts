@@ -241,7 +241,28 @@ describe('server match clock', () => {
     expect(room.status).toBe(RoomStatus.PLAYING);
     expect(receive(40001, 'b', true)).toBeUndefined();
     expect(room.status).toBe(RoomStatus.FINISHED);
-    expect(publish.mock.calls.map(([state]) => state)).toEqual(
+    tick(50000);
+    expect(receive(50001, 'b', true)).toBeUndefined();
+    expect(publish).toHaveBeenCalledTimes(11);
+    expect(publish).toHaveBeenLastCalledWith({
+      gameId: id,
+      phase: 'FINISHED',
+      version: 12,
+      ...room.settings,
+      startsAt: 100000,
+      periodEndsAt: 140000,
+      serverNow: 140001,
+      overtimeCount: 2,
+      overtimeSeconds: 10,
+      totalSeconds: 40,
+      winnerId: 'a',
+      reason: 'SCORE',
+      players: [
+        { id: 'a', score: 3, attempts: 3 },
+        { id: 'b', score: 2, attempts: 4 },
+      ],
+    });
+    expect(publish.mock.calls.slice(0, -1).map(([state]) => state)).toEqual(
       [
         [0, 0, 0, 0, 0],
         [0, 1, 1, 0, 0],
@@ -323,6 +344,56 @@ describe('server match clock', () => {
     expect(jest.getTimerCount()).toBe(0);
   });
 
+  it.each([
+    { correct: true, offline: 2, winnerId: 'b', reason: 'SCORE' },
+    { correct: false, offline: 2, winnerId: null, reason: 'BOTH_OFFLINE' },
+    { correct: false, offline: 1, winnerId: null, reason: 'INACTIVITY' },
+  ])(
+    'finishes with $reason even with $offline offline',
+    ({ correct, offline, winnerId, reason }) => {
+      const { receive, tick, room, publish } = setup(60);
+      receive(1000, 'b', correct);
+      room.players[1].isConnected = false;
+      room.players[0].isConnected = offline === 1;
+      tick(60001);
+      expect(publish).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          phase: 'FINISHED',
+          winnerId,
+          reason,
+          overtimeCount: 0,
+          overtimeSeconds: 0,
+          totalSeconds: 60,
+        }),
+      );
+      expect(jest.getTimerCount()).toBe(0);
+    },
+  );
+
+  it('extends on one miss at the deadline and waits for the full overtime', () => {
+    const { receive, tick, publish } = setup();
+    receive(30000, 'b');
+    tick(30001);
+    expect(publish).toHaveBeenLastCalledWith(
+      expect.objectContaining({ phase: 'OVERTIME' }),
+    );
+    receive(31000, 'a', true);
+    tick(35000);
+    expect(publish).toHaveBeenCalledTimes(4);
+    tick(35001);
+    expect(publish).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        phase: 'FINISHED',
+        winnerId: 'a',
+        reason: 'SCORE',
+        overtimeCount: 1,
+        overtimeSeconds: 5,
+        totalSeconds: 35,
+      }),
+    );
+    expect(jest.getTimerCount()).toBe(0);
+  });
+
   it('checks shared inactivity only at a deadline and ignores duplicate attempts', () => {
     const { receive, tick, room } = setup(60);
     tick(31000);
@@ -367,7 +438,7 @@ describe('server match clock', () => {
     expect(games.prepareRematch(room)).toBe(true);
     start();
     stale();
-    expect(publish).toHaveBeenCalledTimes(5);
+    expect(publish).toHaveBeenCalledTimes(6);
     expect(publish).toHaveBeenLastCalledWith(
       expect.objectContaining({ version: 2 }),
     );

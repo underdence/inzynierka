@@ -974,6 +974,33 @@ z dwiema dogrywkami i wynikiem 3–2. Testy w `backend/test/rooms.e2e-spec.ts`
 porównują kolejne stany u obu graczy i sprawdzają, czy klient w innym
 pokoju nie otrzymuje zdarzeń tego meczu.
 
+## Wynik pojedynku
+
+Po rozstrzygnięciu meczu backend wysyła wszystkim połączonym graczom
+w pokoju ten sam wynik przez `game:finish` w namespace `/realtime`.
+Serwer wysyła to zdarzenie raz dla danego `gameId`. Przy przedłużeniu
+meczu gracze otrzymują `game:state` z fazą `OVERTIME`.
+
+### Komunikacja Socket.IO
+
+Wynik zawiera pola `game:state`, w tym ustawienia meczu oraz końcowe
+punkty i liczbę prób obu graczy w `players`. Pole `phase` ma wartość
+`FINISHED`, a `version` rośnie o 1. Pola `reason` i `winnerId` wskazują
+powód zakończenia i zwycięzcę.
+
+| `reason` | Warunek po zakończeniu czasu podstawowego lub dogrywki | `winnerId` |
+| --- | --- | --- |
+| `SCORE` | Jeden z graczy ma więcej punktów, nawet jeśli się rozłączył | Identyfikator zwycięzcy |
+| `BOTH_OFFLINE` | Gracze mają tyle samo punktów i obaj są rozłączeni | `null` |
+| `INACTIVITY` | Przy remisie co najmniej jeden gracz jest połączony i od 30 s lub dłużej serwer nie ocenił żadnej próby | `null` |
+
+Pole `overtimeSeconds` to 5 s pomnożone przez liczbę dogrywek
+(`overtimeCount`). Pole `totalSeconds` jest sumą `durationSeconds`
+i `overtimeSeconds`. Odliczanie nie wchodzi do czasu gry.
+
+Po zakończeniu meczu serwer odrzuca kolejne odpowiedzi z kodem
+`GAME_FINISHED`. Wynik pozostaje bez zmian.
+
 ## Opuszczanie i wygasanie pokojów
 
 Backend obsługuje zdarzenie `room:leave` w namespace `/realtime`

@@ -45,6 +45,14 @@ export interface Game {
   }[];
 }
 
+export interface FinishedGame extends Omit<Game, 'phase'> {
+  phase: 'FINISHED';
+  winnerId: string | null;
+  reason: 'SCORE' | 'BOTH_OFFLINE' | 'INACTIVITY';
+  overtimeSeconds: number;
+  totalSeconds: number;
+}
+
 interface RunningGame {
   state: Game;
   questions: Map<number, MathTask>;
@@ -271,7 +279,7 @@ export class GameLifecycle {
     gameId: string,
     overtimeCount: number,
     bothOffline = room.players.every((player) => !player.isConnected),
-  ) {
+  ): Game | FinishedGame | undefined {
     const running = this.games.get(room.id);
     if (!running || room.status !== RoomStatus.PLAYING) return;
     const game = running.state;
