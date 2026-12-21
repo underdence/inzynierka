@@ -43,6 +43,49 @@ function attempt(
 }
 
 describe('Game lifecycle', () => {
+  it('locks the same settings through play and consecutive overtimes', () => {
+    const { room, rooms, games, connection, play } = setup();
+    const settings = { difficulty: 'hard', durationSeconds: 90 };
+    rooms.updateLobby(connection('a'), 'settings', settings);
+    const id = play();
+    for (let period = 0; period <= 2; period++) {
+      expect(
+        rooms.updateLobby(connection('a'), 'settings', {
+          difficulty: 'easy',
+          durationSeconds: 30,
+        }),
+      ).toMatchObject({ ok: false, error: { code: 'INVALID_STATE' } });
+      expect(room.settings).toEqual(settings);
+      games.recordAttempt(
+        room,
+        id,
+        attempt('b', 90000 + period * 5000, false, String(period)),
+      );
+      expect(games.periodElapsed(room, id, period)).toMatchObject({
+        phase: 'OVERTIME',
+        overtimeCount: period + 1,
+        settings,
+      });
+    }
+  });
+
+  it.each([true, false])(
+    'inherits settings unless the host changes them before rematch (change=%s)',
+    (change) => {
+      const { room, rooms, games, connection, play, countdown } = setup();
+      const original = { difficulty: 'medium', durationSeconds: 60 };
+      const updated = { difficulty: 'hard', durationSeconds: 90 };
+      rooms.updateLobby(connection('a'), 'settings', original);
+      const id = play();
+      const result = games.periodElapsed(room, id, 0);
+      expect(games.prepareRematch(room)).toBe(true);
+      expect(room.settings).toEqual(original);
+      if (change) rooms.updateLobby(connection('a'), 'settings', updated);
+      expect(countdown().settings).toEqual(change ? updated : original);
+      expect(result?.settings).toEqual(original);
+    },
+  );
+
   it('creates only one countdown for concurrent declarations and locks lobby changes', async () => {
     const { room, rooms, games, ready, connection } = setup();
     expect(games.startCountdown(room)).toBeUndefined();

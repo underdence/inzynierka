@@ -1,3 +1,4 @@
+import { DEFAULT_SETTINGS } from '../games/game-rules';
 import { GameLifecycle } from '../games/game-lifecycle';
 import { isRoomReady } from './room-readiness';
 import { isRoomSettings } from './room-settings';
@@ -32,7 +33,7 @@ export class RoomsService {
       id: randomUUID(),
       code: this.roomStore.generateCode(),
       status: RoomStatus.WAITING,
-      settings: { difficulty: 'easy', durationSeconds: 30 },
+      settings: { ...DEFAULT_SETTINGS },
       players: [
         {
           id: player.id,

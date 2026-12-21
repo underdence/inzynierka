@@ -2,16 +2,18 @@ import { randomUUID } from 'node:crypto';
 import type { Room } from '../rooms/room';
 import { isRoomReady } from '../rooms/room-readiness';
 import { canRematch } from '../rooms/room-rematch';
-import type { RoomSettings } from '../rooms/room-settings';
 import { RoomStatus } from '../rooms/room-status';
-
-const OVERTIME_SECONDS = 5;
-const INACTIVITY_MS = 30_000;
+import {
+  INACTIVITY_MS,
+  OVERTIME_SECONDS,
+  QUESTION_RULES,
+  type GameSettings,
+} from './game-rules';
 
 interface Game {
   gameId: string;
   phase: 'COUNTDOWN' | 'ACTIVE' | 'OVERTIME';
-  settings: RoomSettings;
+  readonly settings: Readonly<GameSettings>;
   sequenceId: string;
   overtimeCount: number;
   players: {
@@ -60,14 +62,14 @@ export class GameLifecycle {
     const state: Game = {
       gameId: randomUUID(),
       phase: 'COUNTDOWN',
-      settings: { ...room.settings },
+      settings: Object.freeze({ ...room.settings }),
       sequenceId: randomUUID(),
       overtimeCount: 0,
       players: room.players.map(({ id }) => ({
         id,
         score: 0,
         attempts: 0,
-        questionIndex: 1,
+        questionIndex: QUESTION_RULES.firstIndex,
       })),
     };
     this.games.set(room.id, {
@@ -135,10 +137,9 @@ export class GameLifecycle {
     seen.add(attemptId);
     running.lastAttemptMs = elapsedMs;
     player.attempts++;
-    if (correct) {
-      player.score++;
-      player.questionIndex++;
-    }
+    const outcome = correct ? QUESTION_RULES.correct : QUESTION_RULES.incorrect;
+    player.score += outcome.points;
+    player.questionIndex += outcome.advance;
     return structuredClone(game);
   }
 
