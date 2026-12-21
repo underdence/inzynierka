@@ -700,15 +700,14 @@ describe('Rooms (e2e)', () => {
         };
         expect(events.questions).toEqual([{ ...shape, index: 1 }]);
         const stored = app.get(RoomStoreService).get(room.code)!;
-        const games = app.get(RoomsService).games;
+        const clock = app.get(RoomsService).clock;
         const playerId = room.players.find((p) => p.role === role)!.id;
         const assess = (correct: boolean, attemptId: string) =>
-          games.recordAttempt(stored, start.gameId, {
+          clock.receive(stored, start.gameId, () => ({
             playerId,
             correct,
             attemptId,
-            elapsedMs: 100,
-          });
+          }));
         assess(false, 'miss');
         await checkConnection(first);
         expect(events.questions).toHaveLength(1);
@@ -722,6 +721,30 @@ describe('Rooms (e2e)', () => {
           events.questions[0].questionId,
         );
         expect(other.questions).toHaveLength(1);
+        const peerId = room.players.find((p) => p.id !== playerId)!.id;
+        clock.receive(stored, start.gameId, () => ({
+          playerId: peerId,
+          correct: true,
+          attemptId: 'equalizer',
+        }));
+        const afterDeadline =
+          clock.now() + room.settings.durationSeconds * 1000 + 1;
+        const now = jest.spyOn(clock, 'now').mockReturnValue(afterDeadline);
+        try {
+          assess(false, 'overtime');
+          await Promise.all([checkConnection(first), checkConnection(second)]);
+          expect(events.states[1]).toMatchObject({
+            gameId: start.gameId,
+            phase: 'OVERTIME',
+            version: 3,
+            overtimeCount: 1,
+            periodEndsAt:
+              start.startsAt + room.settings.durationSeconds * 1000 + 5000,
+          });
+          expect(other.states).toEqual(events.states);
+        } finally {
+          now.mockRestore();
+        }
         for (const received of states)
           expect(received).toEqual([
             waiting,

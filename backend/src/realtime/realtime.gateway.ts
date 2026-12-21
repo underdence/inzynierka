@@ -667,6 +667,8 @@ export class RealtimeGateway
       )
         return;
 
+      const clock = this.roomsService.clock;
+      const start = clock.now() + COUNTDOWN_SECONDS * 1000;
       const serverNow = Date.now();
       const startsAt = serverNow + COUNTDOWN_SECONDS * 1000;
       const state = {
@@ -684,23 +686,25 @@ export class RealtimeGateway
       };
       const activate = () => {
         if (this.countdowns.get(room.id) !== pending) return;
-        const now = Date.now();
-        if (now < startsAt) {
-          pending.timer = setTimeout(activate, startsAt - now);
+        const remaining = start - clock.now();
+        if (remaining > 0) {
+          pending.timer = setTimeout(activate, remaining);
           return;
         }
         const sockets = this.participants(namespace, room);
-        const active = sockets && games.countdownElapsed(room, gameId);
-        if (!sockets || active?.phase !== 'ACTIVE') {
+        const active =
+          sockets &&
+          clock.activate(room, gameId, start, startsAt, (current) => {
+            namespace.to('room:' + room.id).emit('game:state', current);
+          });
+        if (!sockets || active === undefined) {
           this.cancelCountdown(namespace, room, 'DISCONNECTED');
         } else {
           this.countdowns.delete(room.id);
-          namespace.to('room:' + room.id).emit('game:state', {
-            ...state,
-            serverNow: now,
-            phase: active.phase,
-            version: 2,
-          });
+          if (active === 'FINISHED') {
+            this.broadcastRoomState(client, room);
+            return;
+          }
           const recipients = new Map(
             sockets.map((socket) => [
               this.roomConnections.get(socket.id)!.playerId,
@@ -925,6 +929,7 @@ export class RealtimeGateway
   }
 
   onModuleDestroy(): void {
+    this.roomsService.clock.destroy();
     for (const { room, gameId, timer } of this.countdowns.values()) {
       if (timer) clearTimeout(timer);
       this.roomsService.games.cancelCountdown(room, gameId);
