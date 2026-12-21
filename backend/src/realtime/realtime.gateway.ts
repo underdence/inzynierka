@@ -507,6 +507,95 @@ export class RealtimeGateway
     }
   }
 
+  @SubscribeMessage('game:resume')
+  async resume(
+    @ConnectedSocket() client: Socket,
+    @MessageBody() payload: unknown,
+  ) {
+    if (this.pendingRoomOperations.has(client.id))
+      return rejectAnswer(
+        'ROOM_OPERATION_PENDING',
+        'Operacja na pokoju jest już wykonywana.',
+      );
+    this.pendingRoomOperations.add(client.id);
+    try {
+      const cookies = parse(client.handshake.headers.cookie ?? '');
+      const player = await this.playerIdentityService.resolve(
+        cookies.math_duel_session,
+        cookies.math_duel_guest,
+      );
+      if (
+        !payload ||
+        typeof payload !== 'object' ||
+        Object.keys(payload).length !== 2 ||
+        !('roomId' in payload) ||
+        typeof payload.roomId !== 'string' ||
+        !payload.roomId.trim() ||
+        !('gameId' in payload) ||
+        typeof payload.gameId !== 'string' ||
+        !payload.gameId.trim()
+      )
+        return rejectAnswer(
+          'INVALID_PAYLOAD',
+          'Podaj identyfikatory pokoju i meczu.',
+        );
+      if (this.roomConnections.has(client.id))
+        return rejectAnswer(
+          'ALREADY_IN_ROOM',
+          'Połączenie jest już przypisane do pokoju.',
+        );
+      const { roomId, gameId } = payload;
+      const clock = this.roomsService.clock;
+      const room = clock.activeRoom(roomId, gameId);
+      if (!room || !room.players.some((p) => p.id === player.id))
+        return rejectAnswer(
+          'GAME_NOT_FOUND',
+          'Nie znaleziono aktywnego meczu gracza.',
+        );
+      const channel = 'room:' + roomId;
+      if (!client.connected)
+        return rejectAnswer(
+          'CLIENT_DISCONNECTED',
+          'Połączenie zostało przerwane.',
+        );
+      const restored = await clock.resume(room, gameId, player.id, () => {
+        if (!client.connected) return false;
+        // The local adapter updates both memberships synchronously.
+        client.nsp.in(client.id).socketsJoin(channel);
+        if (!client.rooms.has(channel)) return false;
+        for (const id of client.nsp.adapter.rooms.get(channel) ?? []) {
+          const previous = this.roomConnections.get(id);
+          if (previous?.roomId !== roomId || previous.playerId !== player.id)
+            continue;
+          this.roomConnections.delete(id);
+          client.nsp.in(id).socketsLeave(channel);
+        }
+        this.roomConnections.set(client.id, {
+          roomId,
+          roomCode: room.code,
+          playerId: player.id,
+        });
+        return true;
+      });
+      if (!restored) {
+        await client.leave(channel);
+        return rejectAnswer('GAME_FINISHED', 'Mecz nie jest już aktywny.');
+      }
+      return {
+        ok: true,
+        room: this.broadcastRoomState(client, room),
+        ...restored,
+      };
+    } catch (error: unknown) {
+      if (error instanceof UnauthorizedException)
+        return rejectAnswer('UNAUTHORIZED', 'Brak ważnej sesji gracza.');
+      this.logger.error('Błąd przywracania meczu.', error);
+      return rejectAnswer('INTERNAL_ERROR', 'Nie udało się przywrócić meczu.');
+    } finally {
+      this.pendingRoomOperations.delete(client.id);
+    }
+  }
+
   @SubscribeMessage('game:answer')
   answer(@ConnectedSocket() client: Socket, @MessageBody() payload: unknown) {
     const connection = this.roomConnections.get(client.id);
@@ -759,24 +848,19 @@ export class RealtimeGateway
             this.broadcastRoomState(client, room);
             return;
           }
-          const recipients = new Map(
-            sockets.map((socket) => [
-              this.roomConnections.get(socket.id)!.playerId,
-              socket.id,
-            ]),
-          );
           games.startQuestions(room, gameId, (playerId, question) => {
-            const id = recipients.get(playerId);
-            if (!id) return;
-            const binding = this.roomConnections.get(id);
-            const socket = namespace.sockets.get(id);
-            if (
-              binding?.roomId === room.id &&
-              binding.playerId === playerId &&
-              socket?.connected &&
-              socket.rooms.has('room:' + room.id)
-            )
-              socket.emit('game:question', question);
+            const channel = 'room:' + room.id;
+            for (const id of namespace.adapter.rooms.get(channel) ?? []) {
+              const binding = this.roomConnections.get(id);
+              const socket = namespace.sockets.get(id);
+              if (
+                binding?.roomId === room.id &&
+                binding.playerId === playerId &&
+                socket?.connected &&
+                socket.rooms.has(channel)
+              )
+                socket.emit('game:question', question);
+            }
           });
         }
         this.broadcastRoomState(client, room);

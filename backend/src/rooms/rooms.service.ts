@@ -296,6 +296,7 @@ export class RoomsService {
 
     this.clock.beforeDisconnect(room);
     player.isConnected = false;
+    this.clock.publishConnection(room);
     player.isReady = false;
     this.games.reconcileCountdown(room);
 

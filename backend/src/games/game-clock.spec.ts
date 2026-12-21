@@ -413,6 +413,41 @@ describe('server match clock', () => {
     expect(room.status).toBe(ms ? RoomStatus.PLAYING : RoomStatus.FINISHED);
   });
 
+  it.each([7, 8])(
+    'settles a pending boundary answer of %i before binding a returning player',
+    async (answer) => {
+      const { clock, room, games, id, setTime, publish } = setup();
+      room.players[1].isConnected = false;
+      games.currentQuestion(room, id, 'a');
+      setTime(30000);
+      const result = clock.answer(
+        room,
+        'a',
+        { gameId: id, questionId: 'q', attemptId: 'last', answer },
+        () => Promise.resolve(true),
+        () => true,
+      );
+      setTime(30001);
+      const bind = jest.fn(() => true);
+      const returning = clock.resume(room, id, 'b', bind);
+      expect(bind).not.toHaveBeenCalled();
+      expect(await result).toMatchObject({ ok: true });
+      if (answer === 8) {
+        expect(await returning).toBeUndefined();
+        expect(bind).not.toHaveBeenCalled();
+        expect(publish).toHaveBeenLastCalledWith(
+          expect.objectContaining({ phase: 'FINISHED', winnerId: 'a' }),
+        );
+        expect(jest.getTimerCount()).toBe(0);
+      } else {
+        expect(await returning).toMatchObject({
+          state: { phase: 'OVERTIME', overtimeCount: 1 },
+        });
+        expect(bind).toHaveBeenCalledTimes(1);
+      }
+    },
+  );
+
   it('settles the previous period before a delayed disconnect', () => {
     const { receive, tick, room, clock, publish } = setup();
     receive(30000);

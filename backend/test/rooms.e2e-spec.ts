@@ -1227,6 +1227,7 @@ describe('Rooms (e2e)', () => {
         }
       }
       return {
+        room,
         a,
         b,
         host,
@@ -1248,6 +1249,206 @@ describe('Rooms (e2e)', () => {
         winner: first.id,
       };
     }
+
+    function resume(socket: Socket, roomId: string, gameId: string) {
+      return socket
+        .timeout(3000)
+        .emitWithAck('game:resume', { roomId, gameId }) as Promise<unknown>;
+    }
+
+    it('replaces a live host binding and delivers subsequent questions only to the new socket', async () => {
+      const cookie = await account();
+      const {
+        room,
+        start,
+        host,
+        guest,
+        a,
+        b,
+        answer,
+        at,
+        questions,
+        players,
+        saved,
+      } = await play(30, cookie);
+      const replacement = createSocket(cookie);
+      const events = gameEvents(replacement);
+      await connect(replacement);
+      expect(
+        await host.emitWithAck('room:leave', { code: room.code }),
+      ).toMatchObject({ ok: false });
+      expect(await answer(host, 1000, 8)).toMatchObject({ correct: true });
+      at(12000);
+      expect(await resume(replacement, room.id, start.gameId)).toMatchObject({
+        ok: true,
+        room: {
+          id: room.id,
+          players: [{ role: 'HOST', isConnected: true }, { role: 'GUEST' }],
+        },
+        state: {
+          phase: 'ACTIVE',
+          players: players(1, 0),
+          serverNow: start.startsAt + 12000,
+          periodEndsAt: start.periodEndsAt,
+        },
+        question: questions(2)[1],
+      });
+      expect(await answer(host, 12001, 9)).toMatchObject({
+        error: { code: 'NOT_IN_ROOM' },
+      });
+      expect(
+        namespace.sockets.get(host.id!)!.rooms.has('room:' + room.id),
+      ).toBe(false);
+      const old = namespace.sockets.get(host.id!)!;
+      const gone = new Promise<void>((resolve) =>
+        old.once('disconnect', () => resolve()),
+      );
+      host.disconnect();
+      await gone;
+      expect(
+        await replacement.emitWithAck('game:answer', {
+          gameId: start.gameId,
+          questionId: 'q2',
+          attemptId: 'second',
+          answer: 9,
+        }),
+      ).toMatchObject({ correct: true, score: 2 });
+      expect(events.questions).toEqual(questions(3).slice(2));
+      expect(a.questions).toEqual(questions(2));
+      expect(b.questions).toEqual(questions(1));
+      at(30001);
+      await checkConnection(guest);
+      expect(await saved()).toMatchObject({ winnerRole: 'HOST' });
+    });
+
+    it('restores Q3 with two seconds left in overtime two and refuses a late return', async () => {
+      const cookie = await createGuest();
+      const {
+        room,
+        start,
+        host,
+        guest,
+        answer,
+        at,
+        players,
+        questions,
+        finish,
+        winner,
+        saved,
+      } = await play(30, await account(), cookie);
+      await answer(host, 2000, 8);
+      await answer(guest, 3000, 7);
+      await answer(guest, 30000, 8);
+      await answer(host, 31000, 9);
+      await answer(guest, 35000, 9);
+      at(36000);
+      const offline = waitForRoomState(host);
+      guest.disconnect();
+      expect(await offline).toMatchObject({
+        players: [{ isConnected: true }, { isConnected: false }],
+      });
+      await answer(host, 37000, 12);
+      at(38000);
+      const back = createSocket(cookie);
+      const events = gameEvents(back);
+      await connect(back);
+      const result = await resume(back, room.id, start.gameId);
+      expect(result).toMatchObject({
+        ok: true,
+        room: {
+          players: [{ role: 'HOST' }, { role: 'GUEST', isConnected: true }],
+        },
+        state: {
+          gameId: start.gameId,
+          phase: 'OVERTIME',
+          overtimeCount: 2,
+          players: players(3, 2, 3, 3),
+          serverNow: start.startsAt + 38000,
+          periodEndsAt: start.startsAt + 40000,
+        },
+        question: questions(3)[2],
+      });
+      expect(result).toMatchObject({ state: events.states.at(-1) });
+      expect(await answer(back, 39000, 11, '3000')).toMatchObject({
+        error: { code: 'DUPLICATE_ATTEMPT' },
+      });
+      expect(await answer(back, 40000, 11)).toMatchObject({
+        correct: false,
+        attempts: 4,
+      });
+      await finish(40, 'SCORE', players(3, 2, 3, 4), winner);
+      await checkConnection(back);
+      expect(events.finishes).toHaveLength(1);
+      const late = createSocket(cookie);
+      await connect(late);
+      expect(await resume(late, room.id, start.gameId)).toMatchObject({
+        ok: false,
+      });
+      expect(await saved()).toMatchObject({
+        winnerRole: 'HOST',
+        totalSeconds: 40,
+      });
+    });
+
+    it('reserves the seat, rechecks sessions and preserves inactivity after both went offline', async () => {
+      const cookie = await account();
+      const outsider = createSocket(await createGuest());
+      const revoked = createSocket(cookie);
+      await Promise.all([connect(outsider), connect(revoked)]);
+      const { room, start, host, guest, answer, at, saved } = await play(
+        30,
+        cookie,
+      );
+      await answer(host, 5000, 0);
+      for (const socket of [host, guest]) {
+        const peer = namespace.sockets.get(socket.id!)!;
+        const gone = new Promise<void>((resolve) =>
+          peer.once('disconnect', () => resolve()),
+        );
+        socket.disconnect();
+        await gone;
+      }
+      await app.get(SessionService).revoke(cookie.split('=')[1]);
+      expect(await resume(revoked, room.id, start.gameId)).toMatchObject({
+        error: { code: 'UNAUTHORIZED' },
+      });
+      expect(await resume(outsider, room.id, start.gameId)).toMatchObject({
+        ok: false,
+      });
+      expect(
+        await outsider.emitWithAck('room:join', { code: room.code }),
+      ).toMatchObject({ error: { code: 'ROOM_FULL' } });
+      const { token } = await app.get(SessionService).create(accounts[0]);
+      const back = createSocket('math_duel_session=' + token);
+      const events = gameEvents(back);
+      await connect(back);
+      expect(await resume(back, randomUUID(), start.gameId)).toMatchObject({
+        ok: false,
+      });
+      expect(await resume(back, room.id, randomUUID())).toMatchObject({
+        ok: false,
+      });
+      expect(
+        await back.emitWithAck('game:resume', {
+          roomId: room.id,
+          gameId: start.gameId,
+          playerId: accounts[0],
+        }),
+      ).toMatchObject({ error: { code: 'INVALID_PAYLOAD' } });
+      at(29999);
+      expect(await resume(back, room.id, start.gameId)).toMatchObject({
+        ok: true,
+      });
+      at(35001);
+      await checkConnection(back);
+      expect(events.finishes).toMatchObject([
+        { reason: 'INACTIVITY', overtimeCount: 1 },
+      ]);
+      expect(await saved()).toMatchObject({
+        reason: 'INACTIVITY',
+        totalSeconds: 35,
+      });
+    });
 
     it('wins in regulation and rejects the correction one millisecond late', async () => {
       const { host, guest, answer, a, b, finish, players, winner, questions } =
@@ -1729,6 +1930,14 @@ describe('Rooms (e2e)', () => {
         expect(events.cancellations).toEqual([
           { gameId: expect.any(String), reason: 'DISCONNECTED' },
         ]);
+        await connect(departing);
+        const [cancelled] = events.cancellations as { gameId: string }[];
+        expect(
+          await departing.timeout(3000).emitWithAck('game:resume', {
+            roomId: room.id,
+            gameId: cancelled.gameId,
+          }),
+        ).toMatchObject({ ok: false });
         expect(await members(room)).toEqual(new Set([remaining.id]));
       },
     );

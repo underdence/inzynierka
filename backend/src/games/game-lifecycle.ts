@@ -152,6 +152,12 @@ export class GameLifecycle {
     return structuredClone(game);
   }
 
+  currentGame(room: Room) {
+    const game = this.games.get(room.id)?.state;
+    if (game && room.status === RoomStatus.PLAYING)
+      return structuredClone(game);
+  }
+
   currentQuestion(
     room: Room,
     gameId: string,
