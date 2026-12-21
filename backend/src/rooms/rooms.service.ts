@@ -1,3 +1,4 @@
+import { GameLifecycle } from '../games/game-lifecycle';
 import { isRoomReady } from './room-readiness';
 import { isRoomSettings } from './room-settings';
 import { Injectable } from '@nestjs/common';
@@ -21,6 +22,8 @@ type LobbyResult =
 
 @Injectable()
 export class RoomsService {
+  readonly games = new GameLifecycle();
+
   constructor(private readonly roomStore: RoomStoreService) {}
 
   createRoom(player: { id: string; nickname: string }): Room {
@@ -110,8 +113,8 @@ export class RoomsService {
       };
     }
     if (
-      room.status !== RoomStatus.WAITING &&
-      room.status !== RoomStatus.READY
+      this.games.isCountingDown(room) ||
+      (room.status !== RoomStatus.WAITING && room.status !== RoomStatus.READY)
     ) {
       return {
         ok: false,
@@ -229,6 +232,7 @@ export class RoomsService {
 
     if (player.role === RoomRole.HOST) {
       room.status = RoomStatus.CLOSED;
+      this.games.reconcileCountdown(room);
       this.roomStore.delete(room.code);
 
       return room;
@@ -241,6 +245,7 @@ export class RoomsService {
       if (host) {
         host.isReady = false;
       }
+      this.games.reconcileCountdown(room);
       room.lastActivityAt = Date.now();
 
       return room;
@@ -267,6 +272,7 @@ export class RoomsService {
 
     player.isConnected = false;
     player.isReady = false;
+    this.games.reconcileCountdown(room);
 
     if (room.status === RoomStatus.READY) {
       room.status = RoomStatus.WAITING;
@@ -280,6 +286,8 @@ export class RoomsService {
   collectExpiredRooms(): Room[] {
     this.roomStore.removeExpiredRooms();
 
-    return this.roomStore.drainExpiredRooms();
+    const expired = this.roomStore.drainExpiredRooms();
+    for (const room of expired) this.games.reconcileCountdown(room);
+    return expired;
   }
 }

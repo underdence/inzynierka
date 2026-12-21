@@ -900,3 +900,54 @@ zaimplementowane.
 
 Obsługa przerwania trwającej rozgrywki zostanie zaimplementowana
 na etapie obsługi pojedynków.
+
+## Przebieg pojedynku i rewanż
+
+Backend przechowuje w pamięci jeden trwający pojedynek na UUID pokoju.
+`GameLifecycle` w `backend/src/games/game-lifecycle.ts` rozdziela fazę
+pojedynku od stanu pokoju.
+
+### Reguły
+
+| Zdarzenie | Faza pojedynku | Stan pokoju |
+| --- | --- | --- |
+| Rozpoczęcie odliczania przy dwóch gotowych i połączonych graczach | `COUNTDOWN` | `READY` |
+| Rozłączenie podczas odliczania | `CANCELLED` | `WAITING` |
+| Wyjście podczas odliczania | `CANCELLED` | `CLOSED` po wyjściu HOST, `WAITING` po wyjściu GUEST |
+| Koniec odliczania przy zachowanej gotowości | `ACTIVE` | `PLAYING` |
+| Przedłużenie gry przy remisie | `OVERTIME` | `PLAYING` |
+| Rozstrzygnięcie po pełnym okresie gry | `FINISHED` | `FINISHED` |
+
+Podczas odliczania ustawienia i deklaracje gotowości są zablokowane.
+Rozłączenie anuluje odliczanie i zeruje gotowość obu graczy.
+Zdarzenie końca odliczania ze starym `gameId` nie uruchomi nowego meczu.
+
+Backend uwzględnia ocenione próby tylko w fazach `ACTIVE` i `OVERTIME`.
+Po zakończeniu czasu podstawowego lub dogrywki wygrywa gracz z większą
+liczbą punktów, również po rozłączeniu. Przy równej punktacji mecz kończy
+się remisem, jeśli obaj gracze są rozłączeni albo przez co najmniej 30 s
+żaden z nich nie wykonał ocenionej próby.
+
+W pozostałych przypadkach remis rozpoczyna kolejną dogrywkę trwającą 5 s.
+Dogrywki zachowują punkty, próby, postęp i czas bezczynności. Powtórzenie
+zdarzenia końca tego samego okresu nie przedłuża gry ponownie.
+Backend zwraca wynik końcowy tylko raz.
+
+Po zakończeniu meczu `prepareRematch` wymaga dwóch połączonych graczy.
+Pokój wraca do `WAITING` i zachowuje kod, role oraz ustawienia. Obaj gracze
+ponownie zgłaszają gotowość. Rewanż otrzymuje nowe `gameId` i `sequenceId`.
+Każdy gracz zaczyna od pierwszego pytania z zerowym wynikiem i liczbą prób.
+
+### Testy
+
+W katalogu `backend` uruchom testy maszyny stanów poleceniem
+
+```powershell
+npm test -- --runInBand game-lifecycle.spec.ts
+```
+
+### Ograniczenia
+
+Maszyna stanów przyjmuje zdarzenia przekazane przez kod serwera.
+Sama nie mierzy czasu ani nie wysyła zdarzeń Socket.IO.
+Zgłoszenie gotowości przez `room:ready` nie uruchamia automatycznie odliczania.

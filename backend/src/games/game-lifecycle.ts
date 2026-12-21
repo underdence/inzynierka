@@ -1,0 +1,188 @@
+import { randomUUID } from 'node:crypto';
+import type { Room } from '../rooms/room';
+import { isRoomReady } from '../rooms/room-readiness';
+import { canRematch } from '../rooms/room-rematch';
+import type { RoomSettings } from '../rooms/room-settings';
+import { RoomStatus } from '../rooms/room-status';
+
+const OVERTIME_SECONDS = 5;
+const INACTIVITY_MS = 30_000;
+
+interface Game {
+  gameId: string;
+  phase: 'COUNTDOWN' | 'ACTIVE' | 'OVERTIME';
+  settings: RoomSettings;
+  sequenceId: string;
+  overtimeCount: number;
+  players: {
+    id: string;
+    score: number;
+    attempts: number;
+    questionIndex: number;
+  }[];
+}
+
+interface RunningGame {
+  state: Game;
+  attempts: Map<string, Set<string>>;
+  lastAttemptMs: number;
+}
+
+interface AssessedAttempt {
+  playerId: string;
+  attemptId: string;
+  correct: boolean;
+  // Server elapsed time since ACTIVE, excluding the countdown.
+  elapsedMs: number;
+}
+
+function periodSeconds(game: Game): number {
+  return game.settings.durationSeconds + game.overtimeCount * OVERTIME_SECONDS;
+}
+
+function resetReadiness(room: Room) {
+  for (const player of room.players) player.isReady = false;
+  room.status = RoomStatus.WAITING;
+}
+
+// One registry per room store. Only successful transitions return a snapshot.
+export class GameLifecycle {
+  private readonly games = new Map<string, RunningGame>();
+
+  startCountdown(room: Room) {
+    if (
+      this.games.has(room.id) ||
+      room.status !== RoomStatus.READY ||
+      !isRoomReady(room)
+    )
+      return;
+
+    const state: Game = {
+      gameId: randomUUID(),
+      phase: 'COUNTDOWN',
+      settings: { ...room.settings },
+      sequenceId: randomUUID(),
+      overtimeCount: 0,
+      players: room.players.map(({ id }) => ({
+        id,
+        score: 0,
+        attempts: 0,
+        questionIndex: 1,
+      })),
+    };
+    this.games.set(room.id, {
+      state,
+      attempts: new Map(state.players.map(({ id }) => [id, new Set<string>()])),
+      lastAttemptMs: 0,
+    });
+    return structuredClone(state);
+  }
+
+  isCountingDown(room: Room): boolean {
+    return this.games.get(room.id)?.state.phase === 'COUNTDOWN';
+  }
+
+  // Reconcile after a departure/disconnect and again when the timer fires.
+  reconcileCountdown(room: Room) {
+    const game = this.games.get(room.id)?.state;
+    if (game?.phase !== 'COUNTDOWN') return;
+    if (
+      room.status === RoomStatus.READY &&
+      isRoomReady(room) &&
+      game.players.every(({ id }) =>
+        room.players.some((player) => player.id === id),
+      ) &&
+      game.settings.difficulty === room.settings.difficulty &&
+      game.settings.durationSeconds === room.settings.durationSeconds
+    )
+      return;
+
+    this.games.delete(room.id);
+    if (room.status !== RoomStatus.CLOSED) resetReadiness(room);
+    return { gameId: game.gameId, phase: 'CANCELLED' as const };
+  }
+
+  countdownElapsed(room: Room, gameId: string) {
+    const game = this.games.get(room.id)?.state;
+    if (!game || game.gameId !== gameId || game.phase !== 'COUNTDOWN') return;
+    const cancelled = this.reconcileCountdown(room);
+    if (cancelled) return cancelled;
+    game.phase = 'ACTIVE';
+    room.status = RoomStatus.PLAYING;
+    return structuredClone(game);
+  }
+
+  // Input is an already validated server assessment, never a client payload.
+  recordAttempt(room: Room, gameId: string, attempt: AssessedAttempt) {
+    const running = this.games.get(room.id);
+    if (!running || room.status !== RoomStatus.PLAYING) return;
+    const game = running.state;
+    if (game.gameId !== gameId || game.phase === 'COUNTDOWN') return;
+    const { playerId, attemptId, correct, elapsedMs } = attempt;
+    const seen = running.attempts.get(playerId);
+    const player = game.players.find((p) => p.id === playerId);
+    if (!player || !seen || seen.has(attemptId)) return;
+    const endMs = periodSeconds(game) * 1000;
+    if (
+      !Number.isFinite(elapsedMs) ||
+      elapsedMs < running.lastAttemptMs ||
+      elapsedMs > endMs ||
+      (game.phase === 'OVERTIME' &&
+        elapsedMs <= endMs - OVERTIME_SECONDS * 1000)
+    )
+      return;
+
+    seen.add(attemptId);
+    running.lastAttemptMs = elapsedMs;
+    player.attempts++;
+    if (correct) {
+      player.score++;
+      player.questionIndex++;
+    }
+    return structuredClone(game);
+  }
+
+  // The caller drains on-time assessments before closing this exact period.
+  periodElapsed(room: Room, gameId: string, overtimeCount: number) {
+    const running = this.games.get(room.id);
+    if (!running || room.status !== RoomStatus.PLAYING) return;
+    const game = running.state;
+    if (
+      game.gameId !== gameId ||
+      game.phase === 'COUNTDOWN' ||
+      game.overtimeCount !== overtimeCount
+    )
+      return;
+
+    const [a, b] = game.players;
+    const totalSeconds = periodSeconds(game);
+    const winner = a.score === b.score ? null : a.score > b.score ? a : b;
+    const bothOffline = room.players.every((player) => !player.isConnected);
+    if (
+      !winner &&
+      !bothOffline &&
+      totalSeconds * 1000 - running.lastAttemptMs < INACTIVITY_MS
+    ) {
+      game.phase = 'OVERTIME';
+      game.overtimeCount++;
+      return structuredClone(game);
+    }
+
+    this.games.delete(room.id);
+    room.status = RoomStatus.FINISHED;
+    return {
+      ...game,
+      phase: 'FINISHED' as const,
+      winnerId: winner?.id ?? null,
+      reason: winner ? 'SCORE' : bothOffline ? 'BOTH_OFFLINE' : 'INACTIVITY',
+      overtimeSeconds: game.overtimeCount * OVERTIME_SECONDS,
+      totalSeconds,
+    };
+  }
+
+  prepareRematch(room: Room): boolean {
+    if (!canRematch(room) || this.games.has(room.id)) return false;
+    resetReadiness(room);
+    return true;
+  }
+}
