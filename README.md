@@ -491,6 +491,23 @@ Sesje gości są usuwane bez zapisywania wyniku.
 Wyniki zapisane w bazie przetrwają restart backendu. Restart lub awaria
 przed zapisem może utracić jeszcze niezapisany wynik.
 
+### Testy
+
+Test E2E rozpoczyna trening zalogowanego użytkownika, pobiera pytanie
+i wysyła poprawną odpowiedź. Po symulacji upływu czasu dwukrotnie
+pobiera podsumowanie i sprawdza, czy wynik jest taki sam w obu
+odpowiedziach oraz czy w historii pojawił się tylko jeden wpis.
+
+Osobny test sprawdza, czy pusta odpowiedź (`answer: ""`) zwraca HTTP 400
+i pozostawia liczbę prób oraz punktów bez zmian.
+
+Testy treningu i historii wymagają działającej bazy PostgreSQL.
+Uruchom je z katalogu `backend`.
+
+```powershell
+npm run test:e2e -- --runInBand training.e2e-spec.ts training-history.e2e-spec.ts
+```
+
 ## Model i cykl życia pokoju
 
 Model pokoju i reguły jego cyklu życia znajdują się w
