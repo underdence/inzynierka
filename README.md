@@ -821,6 +821,25 @@ Testy obejmują opuszczanie pokojów, rozłączenia, wygasanie,
 czyszczenie kanałów, zarządzanie timerem, równoczesne operacje
 oraz zabezpieczenia operacji asynchronicznych.
 
+Zestaw 17 testów E2E pokojów korzysta z rzeczywistych połączeń Socket.IO.
+Testy sprawdzają m.in. brak lub błędny kod, próbę wejścia trzeciej osoby
+i dwukrotne wysłanie `room:join` z jednego połączenia. Przy równoczesnych
+próbach zajęcia ostatniego miejsca tylko jeden gracz dołącza do pokoju.
+Testy porównują potwierdzenie operacji ze stanem wysłanym przez `room:state`
+i sprawdzają, czy odrzucone próby nie powodują dodatkowych emisji.
+
+Po wyjściu gościa testy sprawdzają stan `WAITING` i obecność samego
+gospodarza. Po wyjściu gospodarza sprawdzają stan `CLOSED` i opróżnienie
+kanału `room:<id>`. Przy rozłączeniu każdej z ról weryfikują, czy gracz
+zachowuje miejsce w pokoju.
+
+Aby uruchomić tylko testy pokojów, wykonaj w katalogu `backend`
+przy uruchomionej bazie PostgreSQL i poprawnym `DATABASE_URL`:
+
+```powershell
+npm run test:e2e -- --runInBand rooms.e2e-spec.ts
+```
+
 ### Ograniczenia
 
 Automatyczne przywracanie rozłączonego uczestnika nie jest jeszcze
