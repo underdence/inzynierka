@@ -689,10 +689,9 @@ export class RealtimeGateway
           pending.timer = setTimeout(activate, startsAt - now);
           return;
         }
-        const active =
-          this.participants(namespace, room) &&
-          games.countdownElapsed(room, gameId);
-        if (active?.phase !== 'ACTIVE') {
+        const sockets = this.participants(namespace, room);
+        const active = sockets && games.countdownElapsed(room, gameId);
+        if (!sockets || active?.phase !== 'ACTIVE') {
           this.cancelCountdown(namespace, room, 'DISCONNECTED');
         } else {
           this.countdowns.delete(room.id);
@@ -701,6 +700,25 @@ export class RealtimeGateway
             serverNow: now,
             phase: active.phase,
             version: 2,
+          });
+          const recipients = new Map(
+            sockets.map((socket) => [
+              this.roomConnections.get(socket.id)!.playerId,
+              socket.id,
+            ]),
+          );
+          games.startQuestions(room, gameId, (playerId, question) => {
+            const id = recipients.get(playerId);
+            if (!id) return;
+            const binding = this.roomConnections.get(id);
+            const socket = namespace.sockets.get(id);
+            if (
+              binding?.roomId === room.id &&
+              binding.playerId === playerId &&
+              socket?.connected &&
+              socket.rooms.has('room:' + room.id)
+            )
+              socket.emit('game:question', question);
           });
         }
         this.broadcastRoomState(client, room);
