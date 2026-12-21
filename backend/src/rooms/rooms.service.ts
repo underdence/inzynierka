@@ -1,4 +1,5 @@
 import { DEFAULT_SETTINGS } from '../games/game-rules';
+import { GameClock } from '../games/game-clock';
 import { GameLifecycle } from '../games/game-lifecycle';
 import { isRoomReady } from './room-readiness';
 import { isRoomSettings } from './room-settings';
@@ -24,6 +25,7 @@ type LobbyResult =
 @Injectable()
 export class RoomsService {
   readonly games = new GameLifecycle();
+  readonly clock = new GameClock(this.games);
 
   constructor(private readonly roomStore: RoomStoreService) {}
 
@@ -281,6 +283,7 @@ export class RoomsService {
       return undefined;
     }
 
+    this.clock.beforeDisconnect(room);
     player.isConnected = false;
     player.isReady = false;
     this.games.reconcileCountdown(room);

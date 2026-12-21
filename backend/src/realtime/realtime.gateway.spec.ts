@@ -124,6 +124,7 @@ describe('RealtimeGateway - room:create', () => {
 
   it.each([
     'destroy',
+    'destroy during play',
     'disconnect',
     'revoked',
     'missing channel',
@@ -140,6 +141,7 @@ describe('RealtimeGateway - room:create', () => {
         handshake: client.handshake,
         nsp: client.nsp,
         join,
+        emit,
         id: 'guest',
         rooms: new Set([channel]),
       } as unknown as Socket;
@@ -167,6 +169,21 @@ describe('RealtimeGateway - room:create', () => {
           return Promise.resolve(player);
         });
       await gateway.handleRoomReady(guest, { isReady: true });
+      if (mode === 'destroy during play') {
+        Object.assign(client, { emit });
+        jest.setSystemTime(Date.now() - 86400000);
+        jest.advanceTimersByTime(2999);
+        expect(room.status).toBe(RoomStatus.READY);
+        jest.advanceTimersByTime(1);
+        expect(room.status).toBe(RoomStatus.PLAYING);
+        jest.setSystemTime(Date.now() + 172800000);
+        jest.advanceTimersByTime(30000);
+        expect(room.status).toBe(RoomStatus.PLAYING);
+        expect(jest.getTimerCount()).toBe(1);
+        gateway.onModuleDestroy();
+        expect(jest.getTimerCount()).toBe(0);
+        return;
+      }
       if (mode !== 'destroy' && mode !== 'disconnect')
         expect(emit).not.toHaveBeenCalledWith('game:start', expect.anything());
       else {

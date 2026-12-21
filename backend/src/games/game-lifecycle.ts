@@ -30,7 +30,7 @@ export interface GameQuestion extends Pick<
 
 type SendQuestion = (playerId: string, question: GameQuestion) => void;
 
-interface Game {
+export interface Game {
   gameId: string;
   phase: 'COUNTDOWN' | 'ACTIVE' | 'OVERTIME';
   readonly settings: Readonly<GameSettings>;
@@ -52,7 +52,7 @@ interface RunningGame {
   lastAttemptMs: number;
 }
 
-interface AssessedAttempt {
+export interface AssessedAttempt {
   playerId: string;
   attemptId: string;
   correct: boolean;

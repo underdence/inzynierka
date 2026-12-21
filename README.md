@@ -820,7 +820,7 @@ Zdarzenia `game:start` i `game:state` zawierają `gameId`, `phase`, `version`, `
 `durationSeconds`, `overtimeCount` i listę `players` z polami `id`, `score`
 i `attempts`. Czasy są podane w milisekundach od epoki Unix. `serverNow`
 oznacza czas serwera, `startsAt` wspólny termin startu, a `periodEndsAt`
-koniec czasu podstawowego.
+koniec czasu podstawowego lub bieżącej dogrywki.
 
 Podczas odliczania ponowne `room:ready` z `{ isReady: true }` zwraca
 `{ ok: true, room }` bez kolejnego startu. Próba cofnięcia gotowości
@@ -866,6 +866,42 @@ Testy w `backend/src/games/game-lifecycle.spec.ts` sprawdzają kolejność
 zadań przy różnym tempie gry i w dogrywkach. Testy E2E w
 `backend/test/rooms.e2e-spec.ts` sprawdzają treść i odbiorców zdarzenia
 `game:question` na dwóch połączeniach Socket.IO.
+
+## Czas pojedynku
+
+Backend mierzy odliczanie i czas gry zegarem monotonicznym. Zmiana
+zegara systemowego lub ustawień czasu na urządzeniu gracza nie zmienia
+terminów. Rozłączenie w trakcie gry nie zatrzymuje zegara.
+
+### Reguły
+
+O przypisaniu próby do okresu decyduje chwila jej odbioru przez serwer.
+Próby obu graczy odebrane dokładnie w ostatniej milisekundzie okresu
+liczą się do jego wyniku. Późniejsza próba może trafić do dogrywki
+tylko wtedy, gdy serwer przedłużył mecz.
+
+Każda dogrywka kończy się 5 s po poprzednim terminie. Jeśli timer
+uruchomi się z opóźnieniem, serwer rozlicza wszystkie zakończone okresy
+przed oceną kolejnej próby.
+
+Serwer liczy wspólny czas bezczynności od startu gry po odliczaniu.
+Każda nowa oceniona próba dowolnego gracza, również błędna, zeruje
+licznik. Serwer sprawdza próg 30 s dopiero na końcu okresu.
+
+### Komunikacja Socket.IO
+
+Na początku każdej dogrywki serwer wysyła obu graczom `game:state`
+z fazą `OVERTIME`. Zachowuje `gameId` i `startsAt`, zwiększa
+`overtimeCount` i `version` o 1 oraz aktualizuje `serverNow` i `periodEndsAt`.
+Różnica `periodEndsAt - serverNow` podaje czas pozostały w chwili
+przygotowania stanu. Wartość ujemna oznacza, że termin już minął.
+
+### Testy
+
+Testy w `backend/src/games/game-clock.spec.ts` sprawdzają granice okresów
+dla gier trwających 30, 60 i 90 s, opóźnienia timera i bezczynność.
+Testy w `backend/test/rooms.e2e-spec.ts` porównują stan dogrywki
+u dwóch klientów Socket.IO.
 
 ## Opuszczanie i wygasanie pokojów
 
