@@ -1,9 +1,10 @@
-import type { Difficulty } from '../math/math.types';
+import {
+  DIFFICULTIES,
+  DURATIONS_SECONDS,
+  type GameSettings,
+} from '../games/game-rules';
 
-export interface RoomSettings {
-  difficulty: Difficulty;
-  durationSeconds: 30 | 60 | 90;
-}
+export type RoomSettings = GameSettings;
 
 export function isRoomSettings(value: unknown): value is RoomSettings {
   return (
@@ -11,11 +12,7 @@ export function isRoomSettings(value: unknown): value is RoomSettings {
     value !== null &&
     'difficulty' in value &&
     'durationSeconds' in value &&
-    (value.difficulty === 'easy' ||
-      value.difficulty === 'medium' ||
-      value.difficulty === 'hard') &&
-    (value.durationSeconds === 30 ||
-      value.durationSeconds === 60 ||
-      value.durationSeconds === 90)
+    DIFFICULTIES.some((level) => level === value.difficulty) &&
+    DURATIONS_SECONDS.some((seconds) => seconds === value.durationSeconds)
   );
 }
