@@ -10,6 +10,7 @@ import type {
 import { OVERTIME_SECONDS } from './game-rules';
 
 interface Match {
+  room: Room;
   gameId: string;
   start: number;
   startsAt: number;
@@ -68,6 +69,7 @@ export class GameClock {
     const game = this.games.countdownElapsed(room, gameId);
     if (game?.phase !== 'ACTIVE') return;
     const match: Match = {
+      room,
       gameId,
       start,
       startsAt,
@@ -160,6 +162,50 @@ export class GameClock {
     const pending = result.then(resume, resume);
     match.pending = pending;
     return result;
+  }
+
+  activeRoom(roomId: string, gameId: string) {
+    const match = this.matches.get(roomId);
+    if (match?.gameId === gameId) return match.room;
+  }
+
+  async resume(
+    room: Room,
+    gameId: string,
+    playerId: string,
+    bind: () => boolean,
+  ) {
+    const match = this.matches.get(room.id);
+    if (!match || match.gameId !== gameId) return;
+    // Let on-time answers settle before deciding whether a return is still possible.
+    let now = this.now();
+    while (
+      this.matches.get(room.id) === match &&
+      match.pending &&
+      now > match.deadline
+    ) {
+      await match.pending;
+      now = this.now();
+    }
+    if (this.matches.get(room.id) !== match) return;
+    this.advance(room, now);
+    const player = room.players.find((p) => p.id === playerId);
+    const question = this.games.currentQuestion(room, gameId, playerId);
+    if (!player || !question || !bind()) return;
+    player.isConnected = true;
+    room.lastActivityAt = Date.now();
+    match.offlineSince = undefined;
+    return { state: this.publishConnection(room, now), question };
+  }
+
+  publishConnection(room: Room, now = this.now()) {
+    const match = this.matches.get(room.id);
+    if (!match) return;
+    const game = this.games.currentGame(room);
+    if (!game) return;
+    const state = snapshot(match, game, now);
+    match.publish(state);
+    return state;
   }
 
   beforeDisconnect(room: Room) {

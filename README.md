@@ -546,8 +546,7 @@ Gotowość pokoju wymaga obecności dwóch połączonych uczestników,
 którzy potwierdzili gotowość do gry.
 
 Rozłączenie uczestnika nie zwalnia jego miejsca ani nie zmienia roli.
-Powrót jest dozwolony dla rozłączonego uczestnika pokoju,
-który nie został zamknięty.
+Do trwającego pojedynku uczestnik wraca przez `game:resume`.
 
 Rewanż wymaga stanu FINISHED oraz obecności dwóch połączonych
 uczestników.
@@ -715,7 +714,7 @@ Limiter żądań jest zastępowany wyłącznie w zestawie testów E2E pokojów.
 
 ### Ograniczenia
 
-Dołączanie nie obejmuje jeszcze przywracania rozłączonego uczestnika.
+Zdarzenie `room:join` nie przywraca połączenia z trwającym meczem.
 
 Cofnięcie dołączenia usuwa uczestnika, ale nie przywraca poprzedniego czasu ostatniej aktywności pokoju.
 
@@ -964,9 +963,9 @@ Każda oceniona próba zwiększa `attempts` o 1. Za trafienie gracz otrzymuje
 1 punkt i prywatne `game:question` z kolejnym pytaniem. Po błędzie zachowuje
 dotychczasowe punkty i pytanie.
 
-W ramach jednego `gameId` pole `version` rośnie o 1 po każdej ocenie
-i na początku każdej dogrywki. Odrzucona próba, w tym duplikat,
-nie powoduje dodatkowej aktualizacji punktacji.
+W ramach jednego `gameId` pole `version` rośnie o 1 po każdej ocenie,
+na początku każdej dogrywki oraz po rozłączeniu lub powrocie gracza.
+Odrzucona próba, w tym duplikat, nie powoduje dodatkowej aktualizacji punktacji.
 
 ### Testy
 
@@ -1194,7 +1193,7 @@ przy uruchomionej bazie PostgreSQL i poprawnym `DATABASE_URL`:
 npm run test:e2e -- --runInBand rooms.e2e-spec.ts
 ```
 
-Jedenaście testów z grupy `full duel` prowadzi dwóch klientów Socket.IO
+Testy z grupy `full duel` prowadzą dwóch klientów Socket.IO
 z sesjami kont lub gości od utworzenia pokoju do zakończenia meczu.
 Stała kolejność pytań i symulowany zegar pozwalają sprawdzić odpowiedzi
 milisekundę przed końcem okresu, dokładnie na granicy i milisekundę po niej.
@@ -1215,13 +1214,48 @@ Aby uruchomić tylko tę grupę, wykonaj w tym samym katalogu
 npm run test:e2e -- --runInBand rooms.e2e-spec.ts -t "full duel" --detectOpenHandles
 ```
 
-### Ograniczenia
+## Powrót do trwającego pojedynku
 
-Automatyczne przywracanie rozłączonego uczestnika nie jest jeszcze
-zaimplementowane.
+Backend obsługuje zdarzenie `game:resume` w namespace `/realtime` w fazach
+`ACTIVE` i `OVERTIME`. Gracz zachowuje miejsce i rolę do końca meczu.
+Zegar biegnie podczas rozłączenia. Powrót nie zeruje czasu bezczynności.
 
-Obsługa przerwania trwającej rozgrywki zostanie zaimplementowana
-na etapie obsługi pojedynków.
+### Komunikacja Socket.IO
+
+Po odświeżeniu strony lub utracie połączenia klient otwiera nowe połączenie
+z ważną sesją tego samego użytkownika lub gościa. Wysyła `game:resume`
+z polami `roomId` (wartość `id` z `room:state`) i `gameId` z `game:start`.
+
+Serwer dołącza nowe połączenie do kanału pokoju i odbiera dostęp
+poprzedniemu. Rozsyła `game:state` i `room:state`. Tylko nadawca otrzymuje
+potwierdzenie `{ ok: true, room, state, question }`.
+
+- `room` zawiera aktualny stan pokoju z rolami i stanem połączeń.
+- `state` zawiera punkty i próby obu graczy, fazę oraz numer dogrywki.
+  W chwili wysłania do końca okresu pozostaje `periodEndsAt - serverNow` ms.
+- `question` zawiera bieżące pytanie gracza wraz z jego indeksem.
+  Po trafieniu kolejne `game:question` trafia na nowe połączenie.
+
+### Obsługa błędów
+
+W razie odmowy serwer zwraca `{ ok: false, error: { code, message } }`.
+
+- `INVALID_PAYLOAD` — brakuje identyfikatora, ma on błędny format lub klient przesłał dodatkowe pola.
+- `UNAUTHORIZED` — sesja wygasła lub została unieważniona.
+- `ALREADY_IN_ROOM` — połączenie jest już przypisane do pokoju.
+- `GAME_NOT_FOUND` — serwer nie znalazł aktywnego meczu dla tego gracza i podanych identyfikatorów.
+- `GAME_FINISHED` — mecz zakończył się podczas obsługi powrotu.
+
+Rozłączenie podczas odliczania anuluje je i zeruje gotowość obu graczy.
+`game:resume` nie wznawia anulowanego odliczania ani zakończonego meczu.
+Stan trwającej gry jest dostępny tylko w pamięci działającego procesu.
+
+### Testy
+
+Testy w `backend/test/rooms.e2e-spec.ts` sprawdzają zmianę połączenia
+w czasie podstawowym oraz powrót w drugiej dogrywce przy wyniku 3–2,
+z trzecim pytaniem i 2 s do końca. Testy w `backend/src/games/game-clock.spec.ts`
+sprawdzają powrót podczas oceny odpowiedzi odebranej na granicy okresu.
 
 ## Przebieg pojedynku i rewanż
 
