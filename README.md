@@ -1069,7 +1069,7 @@ Testy obejmują opuszczanie pokojów, rozłączenia, wygasanie,
 czyszczenie kanałów, zarządzanie timerem, równoczesne operacje
 oraz zabezpieczenia operacji asynchronicznych.
 
-Zestaw 23 testów E2E pokojów korzysta z rzeczywistych połączeń Socket.IO.
+Zestaw 33 testów E2E pokojów korzysta z rzeczywistych połączeń Socket.IO.
 Testy sprawdzają m.in. brak lub błędny kod, próbę wejścia trzeciej osoby
 i dwukrotne wysłanie `room:join` z jednego połączenia. Przy równoczesnych
 próbach zajęcia ostatniego miejsca tylko jeden gracz dołącza do pokoju.
@@ -1086,6 +1086,23 @@ przy uruchomionej bazie PostgreSQL i poprawnym `DATABASE_URL`:
 
 ```powershell
 npm run test:e2e -- --runInBand rooms.e2e-spec.ts
+```
+
+Dziewięć testów z grupy `full duel` prowadzi dwóch klientów Socket.IO
+z osobnymi sesjami gości od utworzenia pokoju do zakończenia meczu.
+Stała kolejność pytań i symulowany zegar pozwalają sprawdzić odpowiedzi
+milisekundę przed końcem okresu, dokładnie na granicy i milisekundę po niej.
+
+Testy porównują stany obu klientów i sprawdzają, czy serwer wysyła
+`game:finish` tylko raz. Obejmują wygraną w podstawowym czasie gry,
+wynik 3–2 po dwóch dogrywkach, ponowienie błędnej próby, poprawkę
+i odrzucenie odpowiedzi po zakończeniu meczu. Sprawdzają też remis
+po 30 sekundach bezczynności oraz wynik po rozłączeniu obu graczy.
+
+Aby uruchomić tylko tę grupę, wykonaj w tym samym katalogu
+
+```powershell
+npm run test:e2e -- --runInBand rooms.e2e-spec.ts -t "full duel" --detectOpenHandles
 ```
 
 ### Ograniczenia

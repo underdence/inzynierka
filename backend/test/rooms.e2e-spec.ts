@@ -1,3 +1,4 @@
+import { QUESTION_RULES } from '../src/games/game-rules';
 import type { GameQuestion } from '../src/games/game-lifecycle';
 import { RoomsService } from '../src/rooms/rooms.service';
 import type { Namespace } from 'socket.io';
@@ -17,6 +18,14 @@ import { configureApp } from '../src/configure-app';
 import { PrismaService } from '../src/prisma/prisma.service.js';
 import { ConfigService } from '@nestjs/config';
 import { ThrottlerGuard } from '@nestjs/throttler';
+
+// Use a writable copy so the test can control only the frozen generator binding.
+jest.mock('../src/games/game-rules', () => {
+  const rules = jest.requireActual<typeof import('../src/games/game-rules')>(
+    '../src/games/game-rules',
+  );
+  return { ...rules, QUESTION_RULES: { ...rules.QUESTION_RULES } };
+});
 
 describe('Rooms (e2e)', () => {
   let app: INestApplication<App>;
@@ -985,6 +994,358 @@ describe('Rooms (e2e)', () => {
     } finally {
       now.mockRestore();
     }
+  });
+
+  describe('full duel', () => {
+    const tasks = [
+      { operation: 'addition', left: 5, right: 3, answer: 8 },
+      { operation: 'subtraction', left: 15, right: 6, answer: 9 },
+      { operation: 'multiplication', left: 3, right: 4, answer: 12 },
+      { operation: 'division', left: 18, right: 3, answer: 6 },
+    ] as const;
+
+    afterEach(() => {
+      jest.useRealTimers();
+      jest.restoreAllMocks();
+    });
+
+    async function play(durationSeconds = 30) {
+      const { host, guest } = await fullRoom();
+      const a = gameEvents(host);
+      const b = gameEvents(guest);
+      if (durationSeconds !== 30)
+        await changeLobby(host, guest, host, 'room:settings', {
+          difficulty: 'easy',
+          durationSeconds,
+        });
+      const generate = jest.spyOn(QUESTION_RULES, 'generate');
+      for (const [i, task] of tasks.entries())
+        generate.mockReturnValueOnce({
+          ...task,
+          id: 'q' + (i + 1),
+          difficulty: 'easy',
+        });
+
+      // Keep socket I/O and database callbacks on the real event loop.
+      jest.useFakeTimers({
+        doNotFake: [
+          'nextTick',
+          'setImmediate',
+          'clearImmediate',
+          'queueMicrotask',
+          'hrtime',
+          'Date',
+        ],
+      });
+      await changeLobby(host, guest, guest, 'room:ready', { isReady: true });
+      const room = await changeLobby(host, guest, host, 'room:ready', {
+        isReady: true,
+      });
+      const sync = () =>
+        Promise.all(
+          [host, guest].filter((s) => s.connected).map(checkConnection),
+        );
+      await sync();
+      expect(a.starts).toHaveLength(1);
+      const [start] = a.starts;
+      const { gameId, startsAt } = start;
+      const [first, second] = room.players;
+      const players = (x: number, y: number, triesX = x, triesY = y) => [
+        { id: first.id, score: x, attempts: triesX },
+        { id: second.id, score: y, attempts: triesY },
+      ];
+      expect(start).toMatchObject({
+        phase: 'COUNTDOWN',
+        version: 1,
+        difficulty: 'easy',
+        durationSeconds,
+        startsAt: start.serverNow + 3000,
+        periodEndsAt: startsAt + durationSeconds * 1000,
+        players: players(0, 0),
+      });
+      jest.advanceTimersByTime(2999);
+      await sync();
+      expect(b).toEqual(a);
+      expect(a.questions).toEqual([]);
+      expect(a.states).toEqual([]);
+      jest.advanceTimersByTime(1);
+      await sync();
+      expect(a.states).toEqual([
+        { ...start, phase: 'ACTIVE', serverNow: startsAt, version: 2 },
+      ]);
+      expect(b).toEqual(a);
+
+      function questions(count: number) {
+        return tasks.slice(0, count).map(({ operation, left, right }, i) => ({
+          gameId,
+          questionId: 'q' + (i + 1),
+          index: i + 1,
+          operation,
+          left,
+          right,
+        }));
+      }
+      expect(a.questions).toEqual(questions(1));
+      let elapsed = 0;
+      function at(ms: number) {
+        jest.advanceTimersByTime(ms - elapsed);
+        elapsed = ms;
+      }
+      async function answer(
+        socket: Socket,
+        ms: number,
+        answer: number | string,
+        attemptId = String(ms),
+      ) {
+        at(ms);
+        const events = socket === host ? a : b;
+        const questionId = events.questions.at(-1)!.questionId;
+        return socket.timeout(3000).emitWithAck('game:answer', {
+          gameId,
+          questionId,
+          attemptId,
+          answer,
+        }) as Promise<unknown>;
+      }
+      async function finish(
+        seconds: number,
+        reason: string,
+        result: ReturnType<typeof players>,
+        winnerId: string | null = null,
+      ) {
+        at(seconds * 1000 + 1);
+        await sync();
+        const extra = seconds - durationSeconds;
+        expect(a.finishes).toEqual([
+          {
+            ...start,
+            phase: 'FINISHED',
+            version: a.states.length + 2,
+            serverNow: startsAt + seconds * 1000 + 1,
+            periodEndsAt: startsAt + seconds * 1000,
+            overtimeCount: extra / 5,
+            overtimeSeconds: extra,
+            totalSeconds: seconds,
+            players: result,
+            winnerId,
+            reason,
+          },
+        ]);
+        if (guest.connected) {
+          expect(b.states).toEqual(a.states);
+          expect(b.finishes).toEqual(a.finishes);
+        }
+      }
+      return {
+        a,
+        b,
+        host,
+        guest,
+        at,
+        answer,
+        sync,
+        finish,
+        players,
+        questions,
+        start,
+        winner: first.id,
+      };
+    }
+
+    it('wins in regulation and rejects the correction one millisecond late', async () => {
+      const { host, guest, answer, a, b, finish, players, winner, questions } =
+        await play();
+      expect(await answer(host, 29999, 8)).toMatchObject({
+        correct: true,
+        score: 1,
+      });
+      expect(await answer(guest, 30000, 7)).toMatchObject({
+        correct: false,
+        attempts: 1,
+      });
+      expect(await answer(guest, 30001, 8)).toMatchObject({
+        error: { code: 'GAME_FINISHED' },
+      });
+      await finish(30, 'SCORE', players(1, 0, 1, 1), winner);
+      expect(a.states).toHaveLength(3);
+      expect(a.questions).toEqual(questions(2));
+      expect(b.questions).toEqual(questions(1));
+    });
+
+    it('plays two full overtimes with a duplicate, a correction and a 3-2 finish', async () => {
+      const {
+        host,
+        guest,
+        answer,
+        a,
+        b,
+        finish,
+        players,
+        winner,
+        questions,
+        start,
+        at,
+        sync,
+      } = await play();
+      expect(await answer(host, 2000, '08')).toMatchObject({
+        correct: true,
+        score: 1,
+      });
+      expect(await answer(guest, 3000, 7, 'miss')).toMatchObject({
+        correct: false,
+        attempts: 1,
+      });
+      expect(await answer(guest, 4000, 7, 'miss')).toMatchObject({
+        error: { code: 'DUPLICATE_ATTEMPT' },
+      });
+      expect(await answer(guest, 30000, 8)).toMatchObject({
+        correct: true,
+        attempts: 2,
+      });
+      expect(await answer(host, 31000, 9)).toMatchObject({
+        correct: true,
+        score: 2,
+      });
+      expect(await answer(guest, 35000, 9)).toMatchObject({
+        correct: true,
+        score: 2,
+      });
+      at(35001);
+      await sync();
+      expect(await answer(host, 37000, 12)).toMatchObject({
+        correct: true,
+        score: 3,
+      });
+      expect(await answer(guest, 40000, 11)).toMatchObject({
+        correct: false,
+        attempts: 4,
+      });
+      expect(await answer(guest, 40001, 12)).toMatchObject({
+        error: { code: 'GAME_FINISHED' },
+      });
+      await finish(40, 'SCORE', players(3, 2, 3, 4), winner);
+      expect(a.questions).toEqual(questions(4));
+      expect(b.questions).toEqual(questions(3));
+      const timeline = [
+        [0, 0, 0, 0, 0],
+        [2000, 0, 1, 0, 0],
+        [3000, 0, 1, 0, 1],
+        [30000, 0, 1, 1, 2],
+        [30001, 1, 1, 1, 2],
+        [31000, 1, 2, 1, 2],
+        [35000, 1, 2, 2, 3],
+        [35001, 2, 2, 2, 3],
+        [37000, 2, 3, 2, 3],
+        [40000, 2, 3, 2, 4],
+      ];
+      expect(a.states).toEqual(
+        timeline.map(([ms, overtimeCount, x, y, tries], i) => ({
+          ...start,
+          version: i + 2,
+          serverNow: start.startsAt + ms,
+          phase: overtimeCount ? 'OVERTIME' : 'ACTIVE',
+          periodEndsAt: start.periodEndsAt + 5000 * overtimeCount,
+          overtimeCount,
+          players: players(x, y, x, tries),
+        })),
+      );
+    });
+
+    it('draws after a silent regulation period', async () => {
+      const { finish, players } = await play();
+      await finish(30, 'INACTIVITY', players(0, 0));
+    });
+
+    it.each([1, 2])(
+      'draws after exactly 30 seconds of inactivity with %i online',
+      async (online) => {
+        const { host, guest, answer, a, finish, players } = await play();
+        expect(await answer(host, 5000, 0)).toMatchObject({ correct: false });
+        if (online === 1) {
+          const state = waitForRoomState(host);
+          guest.disconnect();
+          await state;
+        }
+        await finish(35, 'INACTIVITY', players(0, 0, 1, 0));
+        expect(a.states.at(-1)).toMatchObject({
+          phase: 'OVERTIME',
+          overtimeCount: 1,
+        });
+      },
+    );
+
+    it.each([false, true])(
+      'resolves both offline at the deadline (leader: %s)',
+      async (leading) => {
+        const { host, guest, answer, at, start, winner } = await play();
+        expect(await answer(host, 29000, leading ? 8 : 7)).toMatchObject({
+          correct: leading,
+        });
+        const broadcast = jest.spyOn(namespace.adapter, 'broadcast');
+        for (const socket of [guest, host]) {
+          const peer = namespace.sockets.get(socket.id!)!;
+          const disconnected = new Promise<void>((resolve) =>
+            peer.once('disconnect', () => resolve()),
+          );
+          socket.disconnect();
+          await disconnected;
+        }
+        at(30001);
+        const finishes = broadcast.mock.calls
+          .map(([packet]) => packet.data as unknown[])
+          .filter(([event]) => event === 'game:finish');
+        expect(finishes).toEqual([
+          [
+            'game:finish',
+            expect.objectContaining({
+              gameId: start.gameId,
+              reason: leading ? 'SCORE' : 'BOTH_OFFLINE',
+              winnerId: leading ? winner : null,
+            }),
+          ],
+        ]);
+      },
+    );
+
+    it.each([30, 60])(
+      'keeps the question across extensions after %i seconds and scores at T+1',
+      async (duration) => {
+        const {
+          host,
+          guest,
+          answer,
+          a,
+          b,
+          finish,
+          players,
+          winner,
+          questions,
+          start,
+        } = await play(duration);
+        const final = (duration + 25) * 1000;
+        for (let end = duration * 1000; end < final; end += 5000) {
+          for (const ms of [end - 1, end, end + 1]) {
+            const hit = ms === final - 4999;
+            expect(await answer(host, ms, hit ? 8 : 7)).toMatchObject({
+              correct: hit,
+            });
+            expect(a.states.at(-1)).toMatchObject({
+              serverNow: start.startsAt + ms,
+              periodEndsAt: start.startsAt + end + (ms > end ? 5000 : 0),
+            });
+          }
+        }
+        for (const ms of [final - 1, final])
+          expect(await answer(guest, ms, 7)).toMatchObject({ correct: false });
+        expect(await answer(guest, final + 1, 8)).toMatchObject({
+          error: { code: 'GAME_FINISHED' },
+        });
+        await finish(duration + 25, 'SCORE', players(1, 0, 15, 2), winner);
+        expect(a.questions).toEqual(questions(2));
+        expect(b.questions).toEqual(questions(1));
+        expect(a.states).toHaveLength(23);
+      },
+    );
   });
 
   describe('lobby departures', () => {
