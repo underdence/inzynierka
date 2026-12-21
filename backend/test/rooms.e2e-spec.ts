@@ -1,3 +1,5 @@
+import { MatchResultsService } from '../src/games/match-results.service';
+import { SessionService } from '../src/auth/session.service';
 import { QUESTION_RULES } from '../src/games/game-rules';
 import type { GameQuestion } from '../src/games/game-lifecycle';
 import { RoomsService } from '../src/rooms/rooms.service';
@@ -7,12 +9,12 @@ import { RoomStoreService } from '../src/rooms/room-store.service';
 import { RoomStatus } from '../src/rooms/room-status';
 import type { RoomSnapshot } from '../src/rooms/room-snapshot';
 import { Test } from '@nestjs/testing';
-import type { INestApplication } from '@nestjs/common';
+import { Logger, type INestApplication } from '@nestjs/common';
 import type { App } from 'supertest/types';
 import request from 'supertest';
 import { io } from 'socket.io-client';
 import type { Socket } from 'socket.io-client';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { AppModule } from '../src/app.module';
 import { configureApp } from '../src/configure-app';
 import { PrismaService } from '../src/prisma/prisma.service.js';
@@ -287,14 +289,14 @@ describe('Rooms (e2e)', () => {
     });
   });
 
-  async function connectedGuest() {
-    const socket = createSocket(await createGuest());
+  async function connectedPlayer(cookie?: string) {
+    const socket = createSocket(cookie ?? (await createGuest()));
     await connect(socket);
     return socket;
   }
 
-  async function createHostRoom() {
-    const host = await connectedGuest();
+  async function createHostRoom(cookie?: string) {
+    const host = await connectedPlayer(cookie);
     const [state, result] = await Promise.all([
       waitForRoomState(host),
       host.timeout(3000).emitWithAck('room:create') as Promise<{
@@ -306,9 +308,9 @@ describe('Rooms (e2e)', () => {
     return { host, room: result.room };
   }
 
-  async function fullRoom() {
-    const { host, room } = await createHostRoom();
-    const cookie = await createGuest();
+  async function fullRoom(hostCookie?: string, guestCookie?: string) {
+    const { host, room } = await createHostRoom(hostCookie);
+    const cookie = guestCookie ?? (await createGuest());
     const guest = createSocket(cookie);
     await connect(guest);
     const [hostState, guestState, result] = await Promise.all([
@@ -351,7 +353,7 @@ describe('Rooms (e2e)', () => {
   describe('room:join', () => {
     it('rejects a third player without broadcasting another state', async () => {
       const { host, guest, room } = await fullRoom();
-      const third = await connectedGuest();
+      const third = await connectedPlayer();
       const clients = [host, guest, third];
       const states = clients.map(recordStates);
 
@@ -366,7 +368,7 @@ describe('Rooms (e2e)', () => {
 
     it('accepts only one join on a double click from one socket', async () => {
       const { host, room } = await createHostRoom();
-      const guest = await connectedGuest();
+      const guest = await connectedPlayer();
       const hostStates = recordStates(host);
       const guestStates = recordStates(guest);
       const join = () =>
@@ -422,7 +424,7 @@ describe('Rooms (e2e)', () => {
     it.each([{}, { code: '' }, { code: 'ABC' }])(
       'rejects missing or invalid room code %j',
       async (payload) => {
-        const socket = await connectedGuest();
+        const socket = await connectedPlayer();
         const states = recordStates(socket);
         const result: unknown = await socket
           .timeout(3000)
@@ -459,7 +461,7 @@ describe('Rooms (e2e)', () => {
 
     it('allows only one of two concurrent join attempts', async () => {
       const { host, room } = await createHostRoom();
-      const clients = await Promise.all([connectedGuest(), connectedGuest()]);
+      const clients = await Promise.all([connectedPlayer(), connectedPlayer()]);
       const hostStates = recordStates(host);
       const states = clients.map(recordStates);
       const results = await Promise.all(
@@ -1009,8 +1011,47 @@ describe('Rooms (e2e)', () => {
       jest.restoreAllMocks();
     });
 
-    async function play(durationSeconds = 30) {
-      const { host, guest } = await fullRoom();
+    const accounts: string[] = [];
+    const games: string[] = [];
+    async function account() {
+      const id = randomUUID();
+      await prisma.user.create({
+        data: {
+          id,
+          email: id + '@example.test',
+          nickname: id,
+          nicknameKey: id,
+          passwordHash: 'NO_LOGIN',
+        },
+      });
+      accounts.push(id);
+      const { token } = await app.get(SessionService).create(id);
+      return 'math_duel_session=' + token;
+    }
+    afterEach(async () => {
+      await prisma.match.deleteMany({
+        where: { gameId: { in: games.splice(0) } },
+      });
+      await prisma.user.deleteMany({
+        where: { id: { in: accounts.splice(0) } },
+      });
+    });
+    function stored(gameId: string) {
+      return prisma.match.findUnique({
+        where: { gameId },
+        include: { participants: true },
+      });
+    }
+
+    async function play(
+      durationSeconds = 30,
+      hostCookie?: string,
+      guestCookie?: string,
+    ) {
+      const { host, guest } = await fullRoom(hostCookie, guestCookie);
+      const service = app.get(MatchResultsService);
+      const original = service.save.bind(service);
+      const save = jest.spyOn(service, 'save');
       const a = gameEvents(host);
       const b = gameEvents(guest);
       if (durationSeconds !== 30)
@@ -1049,6 +1090,7 @@ describe('Rooms (e2e)', () => {
       expect(a.starts).toHaveLength(1);
       const [start] = a.starts;
       const { gameId, startsAt } = start;
+      games.push(gameId);
       const [first, second] = room.players;
       const players = (x: number, y: number, triesX = x, triesY = y) => [
         { id: first.id, score: x, attempts: triesX },
@@ -1148,6 +1190,13 @@ describe('Rooms (e2e)', () => {
         players,
         questions,
         start,
+        save,
+        original,
+        saved: async () => {
+          expect(save).toHaveBeenCalledTimes(1);
+          await save.mock.results[0].value;
+          return stored(gameId);
+        },
         winner: first.id,
       };
     }
@@ -1186,7 +1235,12 @@ describe('Rooms (e2e)', () => {
         start,
         at,
         sync,
-      } = await play();
+        save: concurrent,
+        original,
+      } = await play(30, await account(), await account());
+      concurrent.mockImplementation(async (...args) => {
+        await Promise.all([original(...args), original(...args)]);
+      });
       expect(await answer(host, 2000, '08')).toMatchObject({
         correct: true,
         score: 1,
@@ -1202,6 +1256,10 @@ describe('Rooms (e2e)', () => {
         correct: true,
         attempts: 2,
       });
+      at(30001);
+      await sync();
+      expect(concurrent).not.toHaveBeenCalled();
+      expect(await stored(start.gameId)).toBeNull();
       expect(await answer(host, 31000, 9)).toMatchObject({
         correct: true,
         score: 2,
@@ -1212,6 +1270,8 @@ describe('Rooms (e2e)', () => {
       });
       at(35001);
       await sync();
+      expect(concurrent).not.toHaveBeenCalled();
+      expect(await stored(start.gameId)).toBeNull();
       expect(await answer(host, 37000, 12)).toMatchObject({
         correct: true,
         score: 3,
@@ -1224,6 +1284,46 @@ describe('Rooms (e2e)', () => {
         error: { code: 'GAME_FINISHED' },
       });
       await finish(40, 'SCORE', players(3, 2, 3, 4), winner);
+      expect(concurrent).toHaveBeenCalledTimes(1);
+      await concurrent.mock.results[0].value;
+      const row = await stored(start.gameId);
+      expect(row).toMatchObject({
+        winnerRole: 'HOST',
+        reason: 'SCORE',
+        overtimeCount: 2,
+        overtimeSeconds: 10,
+        totalSeconds: 40,
+        startedAt: new Date(start.startsAt),
+        finishedAt: new Date(start.startsAt + 40000),
+      });
+      expect(row?.participants).toHaveLength(2);
+      expect(row?.participants).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            role: 'HOST',
+            userId: accounts[0],
+            score: 3,
+            attempts: 3,
+          }),
+          expect.objectContaining({
+            role: 'GUEST',
+            userId: accounts[1],
+            score: 2,
+            attempts: 4,
+          }),
+        ]),
+      );
+      const [code, seats, result] = concurrent.mock.calls[0];
+      await expect(
+        original(code, seats, {
+          ...result,
+          players: result.players.map((p) => ({
+            ...p,
+            attempts: p.attempts + 1,
+          })),
+        }),
+      ).rejects.toThrow('Different result');
+      expect(await stored(start.gameId)).toEqual(row);
       expect(a.questions).toEqual(questions(4));
       expect(b.questions).toEqual(questions(3));
       const timeline = [
@@ -1251,9 +1351,107 @@ describe('Rooms (e2e)', () => {
       );
     });
 
-    it('draws after a silent regulation period', async () => {
-      const { finish, players } = await play();
+    it('rolls back a failed participant insert and retries without another finish', async () => {
+      const { host, guest, a, b, start, finish, players, saved, save } =
+        await play(30, await account());
+      const insert = prisma.matchParticipant.create.bind(
+        prisma.matchParticipant,
+      );
+      const writes = jest
+        .spyOn(prisma.matchParticipant, 'create')
+        .mockImplementationOnce(() =>
+          insert({
+            data: {
+              gameId: start.gameId,
+              role: 'HOST',
+              userId: randomUUID(),
+              score: 0,
+              attempts: 0,
+            },
+          }),
+        );
       await finish(30, 'INACTIVITY', players(0, 0));
+      const first = await saved();
+      expect(writes).toHaveBeenCalledTimes(4);
+      expect(first).toMatchObject({
+        reason: 'INACTIVITY',
+        winnerRole: null,
+        participants: expect.arrayContaining([
+          expect.objectContaining({ role: 'HOST', userId: accounts[0] }),
+          expect.objectContaining({ role: 'GUEST', userId: null }),
+        ]),
+      });
+      await Promise.all([checkConnection(host), checkConnection(guest)]);
+      expect(a.finishes).toHaveLength(1);
+      expect(b.finishes).toHaveLength(1);
+
+      const room = app.get(RoomStoreService).get(first!.roomCode)!;
+      expect(app.get(RoomsService).games.prepareRematch(room)).toBe(true);
+      await changeLobby(host, guest, guest, 'room:ready', { isReady: true });
+      await changeLobby(host, guest, host, 'room:ready', { isReady: true });
+      await checkConnection(host);
+      const rematch = a.starts[1].gameId;
+      games.push(rematch);
+      expect(rematch).not.toBe(start.gameId);
+      jest.advanceTimersByTime(33001);
+      await checkConnection(host);
+      expect(save).toHaveBeenCalledTimes(2);
+      await save.mock.results[1].value;
+      expect(await stored(rematch)).toMatchObject({
+        roomCode: first?.roomCode,
+        reason: 'INACTIVITY',
+      });
+      expect(await stored(start.gameId)).toEqual(first);
+    });
+
+    it('reports exhausted retries and leaves no partial rows', async () => {
+      const { start, finish, players, save, a, b } = await play(
+        30,
+        await account(),
+      );
+      const errors = jest
+        .spyOn(Logger.prototype, 'error')
+        .mockImplementation(() => {});
+      const insert = prisma.matchParticipant.create.bind(
+        prisma.matchParticipant,
+      );
+      const missing = randomUUID();
+      const writes = jest
+        .spyOn(prisma.matchParticipant, 'create')
+        .mockImplementation(() =>
+          insert({
+            data: {
+              gameId: start.gameId,
+              role: 'HOST',
+              userId: missing,
+              score: 0,
+              attempts: 0,
+            },
+          }),
+        );
+      await finish(30, 'INACTIVITY', players(0, 0));
+      await expect(save.mock.results[0].value).rejects.toMatchObject({
+        code: 'P2003',
+      });
+      expect(writes).toHaveBeenCalledTimes(6);
+      expect(errors).toHaveBeenCalledWith(
+        expect.stringContaining(start.gameId),
+        expect.any(Error),
+      );
+      expect(await stored(start.gameId)).toBeNull();
+      expect(
+        await prisma.matchParticipant.count({
+          where: { gameId: start.gameId },
+        }),
+      ).toBe(0);
+      expect(a.finishes).toHaveLength(1);
+      expect(b.finishes).toHaveLength(1);
+    });
+
+    it('draws after a silent regulation period', async () => {
+      const { finish, players, saved } = await play();
+      await finish(30, 'INACTIVITY', players(0, 0));
+      expect(await saved()).toBeNull();
     });
 
     it.each([1, 2])(
@@ -1277,7 +1475,11 @@ describe('Rooms (e2e)', () => {
     it.each([false, true])(
       'resolves both offline at the deadline (leader: %s)',
       async (leading) => {
-        const { host, guest, answer, at, start, winner } = await play();
+        const { host, guest, answer, at, start, winner, saved } = await play(
+          30,
+          undefined,
+          await account(),
+        );
         expect(await answer(host, 29000, leading ? 8 : 7)).toMatchObject({
           correct: leading,
         });
@@ -1291,6 +1493,14 @@ describe('Rooms (e2e)', () => {
           await disconnected;
         }
         at(30001);
+        expect(await saved()).toMatchObject({
+          reason: leading ? 'SCORE' : 'BOTH_OFFLINE',
+          winnerRole: leading ? 'HOST' : null,
+          participants: expect.arrayContaining([
+            expect.objectContaining({ role: 'HOST', userId: null }),
+            expect.objectContaining({ role: 'GUEST', userId: accounts[0] }),
+          ]),
+        });
         const finishes = broadcast.mock.calls
           .map(([packet]) => packet.data as unknown[])
           .filter(([event]) => event === 'game:finish');

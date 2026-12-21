@@ -1,3 +1,5 @@
+import { MatchResultsService } from '../games/match-results.service';
+import type { Player } from '../auth/player-request';
 import { parseAnswer, rejectAnswer } from '../games/game-answer';
 import {
   Logger,
@@ -60,6 +62,7 @@ export class RealtimeGateway
     private readonly config: ConfigService,
     private readonly playerIdentityService: PlayerIdentityService,
     private readonly roomsService: RoomsService,
+    private readonly results: MatchResultsService,
   ) {}
 
   afterInit(namespace: Namespace): void {
@@ -596,7 +599,7 @@ export class RealtimeGateway
       const result = this.roomsService.updateLobby(connection, action, payload);
       if (!result.ok) return result;
       if (result.changed && result.room.status === RoomStatus.READY) {
-        const room = await this.startGame(client, result.room);
+        const room = await this.startGame(client, result.room, player);
         if (room) return { ok: true, room };
 
         return {
@@ -674,7 +677,7 @@ export class RealtimeGateway
     }
   }
 
-  private async startGame(client: Socket, room: Room) {
+  private async startGame(client: Socket, room: Room, sender: Player) {
     const games = this.roomsService.games;
     const game = games.startCountdown(room);
     if (!game) return;
@@ -702,6 +705,10 @@ export class RealtimeGateway
       )
         return;
 
+      const seats = room.players.map(({ id, role }) => {
+        const player = id === sender.id ? sender : identity;
+        return { id, role, userId: player.type === 'user' ? id : null };
+      });
       const clock = this.roomsService.clock;
       const start = clock.now() + COUNTDOWN_SECONDS * 1000;
       const serverNow = Date.now();
@@ -733,6 +740,16 @@ export class RealtimeGateway
             const event =
               current.phase === 'FINISHED' ? 'game:finish' : 'game:state';
             namespace.to('room:' + room.id).emit(event, current);
+            if (current.phase === 'FINISHED') {
+              void this.results
+                .save(room.code, seats, current)
+                .catch((error: unknown) => {
+                  this.logger.error(
+                    'Match save failed gameId=' + gameId,
+                    error,
+                  );
+                });
+            }
           });
         if (!sockets || active === undefined) {
           this.cancelCountdown(namespace, room, 'DISCONNECTED');

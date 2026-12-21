@@ -1001,12 +1001,22 @@ i `overtimeSeconds`. Odliczanie nie wchodzi do czasu gry.
 Po zakończeniu meczu serwer odrzuca kolejne odpowiedzi z kodem
 `GAME_FINISHED`. Wynik pozostaje bez zmian.
 
-## Dane zakończonego pojedynku
+## Zapis wyniku pojedynku
+
+Backend po wysłaniu `game:finish` zapisuje wynik w PostgreSQL, jeśli
+co najmniej jeden gracz ma konto. Gdy gra dwóch gości, obaj otrzymują
+wynik bez zapisu. Te same zasady obowiązują przy obu rodzajach remisu.
+
+Serwer ustala role i powiązania z kontami przed rozpoczęciem gry.
+Punkty i próby pobiera z końcowego stanu gry, łącznie z dogrywkami.
+Remis prowadzący do kolejnej dogrywki nie tworzy wpisu w bazie.
+Rewanż ma nowe `gameId` i zachowuje wynik poprzedniego meczu.
+
+### Dane zakończonego pojedynku
 
 Migracja `20261221190000_add_matches` dodaje tabele `Match`
 i `MatchParticipant` oraz indeksy do wyszukiwania meczów gracza
-i sortowania wyników według czasu zakończenia. Automatyczny zapis
-po `game:finish` nie jest jeszcze podłączony.
+i sortowania wyników według czasu zakończenia.
 
 Każdy mecz ma unikalne `gameId`. Rewanż może mieć ten sam kod pokoju.
 Tabela `Match` przechowuje stan `FINISHED`, poziom trudności, czas
@@ -1014,11 +1024,24 @@ rozpoczęcia i zakończenia, czas podstawowy, liczbę i czas dogrywek,
 łączny czas gry oraz powód zakończenia. Pole `winnerRole` wskazuje
 miejsce zwycięzcy (`HOST` lub `GUEST`). Przy remisie ma wartość `null`.
 
-Mecz i oba rekordy `MatchParticipant` trzeba zapisać w jednej transakcji.
+Backend zapisuje mecz i oba rekordy `MatchParticipant` w jednej transakcji.
 Przy jej zatwierdzeniu PostgreSQL sprawdza, czy oba miejsca są zajęte,
 co najmniej jeden gracz ma konto, a wynik zgadza się z punktacją.
 Każdy uczestnik ma własną liczbę punktów i prób. Usunięcie konta
 ustawia `userId` na `null` i zachowuje wynik obu graczy.
+
+### Obsługa błędów
+
+Jeśli `gameId` już istnieje, backend porównuje dane meczu i obu graczy.
+Identyczny wynik uznaje za zapisany. Przy różnicy zgłasza błąd w logach
+i pozostawia poprzedni wpis bez zmian.
+
+Zdarzenie `game:finish` informuje o wyniku gry. Zapis odbywa się w tle.
+Po błędzie bazy serwer ponawia transakcję po 100 ms, a po kolejnej
+nieudanej próbie po 500 ms. Gracze nie otrzymują ponownie `game:finish`.
+Po trzeciej nieudanej próbie serwer zapisuje błąd z `gameId` w logach.
+Zatwierdzone wyniki przetrwają restart backendu. Restart przerywa
+oczekujące ponowienia.
 
 ### Testy
 
@@ -1099,7 +1122,7 @@ Testy obejmują opuszczanie pokojów, rozłączenia, wygasanie,
 czyszczenie kanałów, zarządzanie timerem, równoczesne operacje
 oraz zabezpieczenia operacji asynchronicznych.
 
-Zestaw 33 testów E2E pokojów korzysta z rzeczywistych połączeń Socket.IO.
+Zestaw 35 testów E2E pokojów korzysta z rzeczywistych połączeń Socket.IO.
 Testy sprawdzają m.in. brak lub błędny kod, próbę wejścia trzeciej osoby
 i dwukrotne wysłanie `room:join` z jednego połączenia. Przy równoczesnych
 próbach zajęcia ostatniego miejsca tylko jeden gracz dołącza do pokoju.
@@ -1118,8 +1141,8 @@ przy uruchomionej bazie PostgreSQL i poprawnym `DATABASE_URL`:
 npm run test:e2e -- --runInBand rooms.e2e-spec.ts
 ```
 
-Dziewięć testów z grupy `full duel` prowadzi dwóch klientów Socket.IO
-z osobnymi sesjami gości od utworzenia pokoju do zakończenia meczu.
+Jedenaście testów z grupy `full duel` prowadzi dwóch klientów Socket.IO
+z sesjami kont lub gości od utworzenia pokoju do zakończenia meczu.
 Stała kolejność pytań i symulowany zegar pozwalają sprawdzić odpowiedzi
 milisekundę przed końcem okresu, dokładnie na granicy i milisekundę po niej.
 
@@ -1128,6 +1151,10 @@ Testy porównują stany obu klientów i sprawdzają, czy serwer wysyła
 wynik 3–2 po dwóch dogrywkach, ponowienie błędnej próby, poprawkę
 i odrzucenie odpowiedzi po zakończeniu meczu. Sprawdzają też remis
 po 30 sekundach bezczynności oraz wynik po rozłączeniu obu graczy.
+
+Testy zapisu sprawdzają w PostgreSQL, czy dwie równoległe próby dają
+jeden mecz i dwóch uczestników. Obejmują też konflikt wyników, wycofanie
+transakcji po błędzie zapisu uczestnika, ponowienia i rewanż.
 
 Aby uruchomić tylko tę grupę, wykonaj w tym samym katalogu
 
