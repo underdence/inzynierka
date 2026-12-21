@@ -316,6 +316,25 @@ describe('Training (e2e)', () => {
     expect(Array.isArray(response.body.message)).toBe(true);
   });
 
+  it('rejects an empty answer without counting an attempt', async () => {
+    const server = app.getHttpServer();
+    const training = await startTraining();
+    const baseUrl = `/training/${training.sessionId}`;
+
+    await request(server)
+      .post(`${baseUrl}/answers`)
+      .set('Origin', origin)
+      .set('Cookie', ownerCookie)
+      .send({ questionId: training.question.id, answer: '' })
+      .expect(400);
+
+    const summary = await request(server)
+      .get(`${baseUrl}/summary`)
+      .set('Cookie', ownerCookie)
+      .expect(200);
+    expect(summary.body).toMatchObject({ attempts: 0, score: 0 });
+  });
+
   it('rejects malformed answers without increasing attempts', async () => {
     const server = app.getHttpServer();
     const training = await startTraining();

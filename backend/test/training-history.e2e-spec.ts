@@ -207,8 +207,14 @@ describe('Training history (e2e)', () => {
 
   it('saves a completed training once and keeps its history after memory cleanup', async () => {
     const training = await start(owner.cookie);
+    const baseUrl = `/training/${training.sessionId}`;
     await request(app.getHttpServer())
-      .post(`/training/${training.sessionId}/answers`)
+      .get(`${baseUrl}/question`)
+      .set('Cookie', owner.cookie)
+      .expect(200)
+      .expect(training.question);
+    await request(app.getHttpServer())
+      .post(`${baseUrl}/answers`)
       .set('Origin', origin)
       .set('Cookie', owner.cookie)
       .send({
@@ -222,13 +228,21 @@ describe('Training history (e2e)', () => {
     if (!session) throw new Error('Missing training session.');
     session.endsAt = Date.now() - 1_000;
     session.startedAt = session.endsAt - 30_000;
-    await request(app.getHttpServer())
-      .get(`/training/${training.sessionId}/summary`)
-      .set('Cookie', owner.cookie)
-      .expect(200)
-      .expect((response) => {
-        expect(response.body).toMatchObject({ finished: true, score: 1 });
-      });
+    const summary = () =>
+      request(app.getHttpServer())
+        .get(`${baseUrl}/summary`)
+        .set('Cookie', owner.cookie)
+        .expect(200);
+    const first = await summary();
+    expect(first.body).toMatchObject({
+      sessionId: training.sessionId,
+      finished: true,
+      score: 1,
+      attempts: 1,
+      wrongAnswers: 0,
+      accuracyPercent: 100,
+    });
+    expect((await summary()).body).toEqual(first.body);
     expect(
       await prisma.trainingResult.count({ where: { id: session.id } }),
     ).toBe(1);
