@@ -13,15 +13,16 @@ datasource db {
 }
 
 model User {
-  id              String           @id @default(uuid()) @db.Uuid
-  email           String           @unique
-  nickname        String
-  nicknameKey     String           @unique
-  passwordHash    String
-  createdAt       DateTime         @default(now())
-  updatedAt       DateTime         @updatedAt
-  sessions        Session[]
-  trainingResults TrainingResult[]
+  id                String             @id @default(uuid()) @db.Uuid
+  email             String             @unique
+  nickname          String
+  nicknameKey       String             @unique
+  passwordHash      String
+  createdAt         DateTime           @default(now())
+  updatedAt         DateTime           @updatedAt
+  sessions          Session[]
+  trainingResults   TrainingResult[]
+  matchParticipants MatchParticipant[]
 }
 
 model Session {
@@ -60,4 +61,46 @@ model TrainingResult {
   user            User     @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([userId, finishedAt])
+}
+
+enum MatchRole {
+  HOST
+  GUEST
+}
+
+enum MatchFinishReason {
+  SCORE
+  BOTH_OFFLINE
+  INACTIVITY
+}
+
+model Match {
+  gameId          String             @id @db.Uuid
+  roomCode        String
+  state           String             @default("FINISHED")
+  difficulty      String
+  durationSeconds Int
+  overtimeCount   Int                @default(0)
+  overtimeSeconds Int                @default(0)
+  totalSeconds    Int
+  startedAt       DateTime
+  finishedAt      DateTime
+  reason          MatchFinishReason
+  winnerRole      MatchRole?
+  participants    MatchParticipant[]
+
+  @@index([finishedAt, gameId])
+}
+
+model MatchParticipant {
+  gameId   String    @db.Uuid
+  role     MatchRole
+  userId   String?   @db.Uuid
+  score    Int
+  attempts Int
+  match    Match     @relation(fields: [gameId], references: [gameId], onDelete: Cascade)
+  user     User?     @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@id([gameId, role])
+  @@unique([userId, gameId])
 }

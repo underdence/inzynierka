@@ -1001,6 +1001,36 @@ i `overtimeSeconds`. Odliczanie nie wchodzi do czasu gry.
 Po zakończeniu meczu serwer odrzuca kolejne odpowiedzi z kodem
 `GAME_FINISHED`. Wynik pozostaje bez zmian.
 
+## Dane zakończonego pojedynku
+
+Migracja `20261221190000_add_matches` dodaje tabele `Match`
+i `MatchParticipant` oraz indeksy do wyszukiwania meczów gracza
+i sortowania wyników według czasu zakończenia. Automatyczny zapis
+po `game:finish` nie jest jeszcze podłączony.
+
+Każdy mecz ma unikalne `gameId`. Rewanż może mieć ten sam kod pokoju.
+Tabela `Match` przechowuje stan `FINISHED`, poziom trudności, czas
+rozpoczęcia i zakończenia, czas podstawowy, liczbę i czas dogrywek,
+łączny czas gry oraz powód zakończenia. Pole `winnerRole` wskazuje
+miejsce zwycięzcy (`HOST` lub `GUEST`). Przy remisie ma wartość `null`.
+
+Mecz i oba rekordy `MatchParticipant` trzeba zapisać w jednej transakcji.
+Przy jej zatwierdzeniu PostgreSQL sprawdza, czy oba miejsca są zajęte,
+co najmniej jeden gracz ma konto, a wynik zgadza się z punktacją.
+Każdy uczestnik ma własną liczbę punktów i prób. Usunięcie konta
+ustawia `userId` na `null` i zachowuje wynik obu graczy.
+
+### Testy
+
+W katalogu `backend` ustaw `DATABASE_URL` na testową bazę PostgreSQL,
+zastosuj migracje i uruchom testy schematu.
+
+```powershell
+npx prisma migrate deploy
+npx prisma generate
+npm run test:e2e -- --runInBand match-schema
+```
+
 ## Opuszczanie i wygasanie pokojów
 
 Backend obsługuje zdarzenie `room:leave` w namespace `/realtime`
