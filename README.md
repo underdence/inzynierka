@@ -271,7 +271,8 @@ Backend obsługuje konta oraz tymczasowych gości.
 | POST | /auth/guest | Utworzenie sesji gościa z automatycznym nickiem |
 | GET | /auth/me | Odczyt aktualnego gracza |
 | POST | /auth/logout | Unieważnienie przesłanych sesji konta i gościa |
-| GET | /training/history | Ostatnie 20 wyników zalogowanego użytkownika |
+| GET | /training/history | Ostatnie 20 treningów zalogowanego użytkownika |
+| GET | `/matches/history` | Ostatnie 20 pojedynków zalogowanego użytkownika |
 
 Rejestracja nie loguje automatycznie.
 
@@ -1052,6 +1053,58 @@ zastosuj migracje i uruchom testy schematu.
 npx prisma migrate deploy
 npx prisma generate
 npm run test:e2e -- --runInBand match-schema
+```
+
+## Historia pojedynków
+
+Backend udostępnia zalogowanemu graczowi do 20 ostatnich zakończonych
+pojedynków przez `GET /matches/history`. Mecz pojawia się po zapisaniu
+wyniku w bazie. Jeśli obaj gracze mają konta, każdy widzi wynik ze swojej
+perspektywy. W meczu z gościem wpis widzi tylko uczestniczące konto.
+
+Serwer sortuje wyniki malejąco według `finishedAt`, a przy jednakowym
+czasie zakończenia malejąco według `gameId`. Każdy mecz ma jeden wpis.
+Rewanż ma osobny wpis. Bez wyników serwer zwraca `[]`.
+Odpowiedź `200` zawiera nagłówek `Cache-Control: no-store`.
+
+Przykładowa odpowiedź po wygranej 3–2 w dwóch dogrywkach
+
+```json
+[
+  {
+    "gameId": "2e4bb9fc-4442-45b1-829c-a61b2552bcda",
+    "finishedAt": "2026-12-21T18:00:40.000Z",
+    "difficulty": "easy",
+    "durationSeconds": 30,
+    "overtimeCount": 2,
+    "overtimeSeconds": 10,
+    "totalSeconds": 40,
+    "reason": "SCORE",
+    "outcome": "WIN",
+    "score": 3,
+    "attempts": 3,
+    "opponent": { "score": 2, "attempts": 4 }
+  }
+]
+```
+
+Pole `outcome` oznacza wygraną (`WIN`), przegraną (`LOSS`) lub remis
+(`DRAW`). Pole `reason` wskazuje rozstrzygnięcie punktowe (`SCORE`)
+lub przyczynę końcowego remisu (`BOTH_OFFLINE` albo `INACTIVITY`).
+Obiekt `opponent` zawiera tylko punkty i liczbę prób rywala.
+
+### Obsługa błędów
+
+- `401` — brak ważnej sesji.
+- `403` — próba odczytu historii z sesją gościa.
+
+### Testy
+
+W katalogu `backend` z testową bazą PostgreSQL po migracjach uruchom
+testy pełnych pojedynków i historii treningów.
+
+```powershell
+npm run test:e2e -- --runInBand rooms training-history -t "full duel|Training history"
 ```
 
 ## Opuszczanie i wygasanie pokojów
