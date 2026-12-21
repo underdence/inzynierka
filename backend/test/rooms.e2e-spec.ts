@@ -1036,6 +1036,54 @@ describe('Rooms (e2e)', () => {
         where: { id: { in: accounts.splice(0) } },
       });
     });
+    function history(cookie: string) {
+      return request(app.getHttpServer())
+        .get('/matches/history')
+        .set('Cookie', cookie);
+    }
+
+    it('restricts match history to accounts and returns an empty list initially', async () => {
+      await request(app.getHttpServer()).get('/matches/history').expect(401);
+      await history('math_duel_session=invalid').expect(401);
+      await history(await createGuest()).expect(403);
+      await history(await account())
+        .expect('Cache-Control', 'no-store')
+        .expect(200, []);
+    });
+
+    it('limits match history to 20 with descending gameId for identical finish times', async () => {
+      const cookie = await account();
+      const ids = Array.from({ length: 21 }, () => randomUUID()).sort();
+      games.push(...ids);
+      for (const gameId of ids) {
+        await prisma.match.create({
+          data: {
+            gameId,
+            roomCode: 'ABCDEF',
+            difficulty: 'easy',
+            durationSeconds: 30,
+            totalSeconds: 30,
+            reason: 'INACTIVITY',
+            startedAt: new Date(0),
+            finishedAt: new Date(30000),
+            participants: {
+              create: [
+                { role: 'HOST', userId: accounts[0], score: 0, attempts: 0 },
+                { role: 'GUEST', score: 0, attempts: 0 },
+              ],
+            },
+          },
+        });
+      }
+      const response = await history(cookie).expect(200);
+      expect(response.body).toEqual(
+        ids
+          .reverse()
+          .slice(0, 20)
+          .map((gameId) => expect.objectContaining({ gameId })),
+      );
+    });
+
     function stored(gameId: string) {
       return prisma.match.findUnique({
         where: { gameId },
@@ -1222,6 +1270,9 @@ describe('Rooms (e2e)', () => {
     });
 
     it('plays two full overtimes with a duplicate, a correction and a 3-2 finish', async () => {
+      const hostCookie = await account();
+      const guestCookie = await account();
+      const outsider = await account();
       const {
         host,
         guest,
@@ -1237,7 +1288,7 @@ describe('Rooms (e2e)', () => {
         sync,
         save: concurrent,
         original,
-      } = await play(30, await account(), await account());
+      } = await play(30, hostCookie, guestCookie);
       concurrent.mockImplementation(async (...args) => {
         await Promise.all([original(...args), original(...args)]);
       });
@@ -1260,6 +1311,7 @@ describe('Rooms (e2e)', () => {
       await sync();
       expect(concurrent).not.toHaveBeenCalled();
       expect(await stored(start.gameId)).toBeNull();
+      await history(hostCookie).expect(200, []);
       expect(await answer(host, 31000, 9)).toMatchObject({
         correct: true,
         score: 2,
@@ -1272,6 +1324,7 @@ describe('Rooms (e2e)', () => {
       await sync();
       expect(concurrent).not.toHaveBeenCalled();
       expect(await stored(start.gameId)).toBeNull();
+      await history(guestCookie).expect(200, []);
       expect(await answer(host, 37000, 12)).toMatchObject({
         correct: true,
         score: 3,
@@ -1287,6 +1340,29 @@ describe('Rooms (e2e)', () => {
       expect(concurrent).toHaveBeenCalledTimes(1);
       await concurrent.mock.results[0].value;
       const row = await stored(start.gameId);
+      const details = {
+        gameId: start.gameId,
+        finishedAt: new Date(start.startsAt + 40000).toISOString(),
+        difficulty: 'easy',
+        durationSeconds: 30,
+        overtimeCount: 2,
+        overtimeSeconds: 10,
+        totalSeconds: 40,
+        reason: 'SCORE',
+      };
+      const hostStats = { score: 3, attempts: 3 };
+      const guestStats = { score: 2, attempts: 4 };
+      await history(hostCookie)
+        .expect('Cache-Control', 'no-store')
+        .expect(200, [
+          { ...details, outcome: 'WIN', ...hostStats, opponent: guestStats },
+        ]);
+      await history(guestCookie).expect(200, [
+        { ...details, outcome: 'LOSS', ...guestStats, opponent: hostStats },
+      ]);
+      await history(outsider)
+        .query({ userId: accounts[0], gameId: start.gameId })
+        .expect(200, []);
       expect(row).toMatchObject({
         winnerRole: 'HOST',
         reason: 'SCORE',
@@ -1352,8 +1428,10 @@ describe('Rooms (e2e)', () => {
     });
 
     it('rolls back a failed participant insert and retries without another finish', async () => {
+      const ownerCookie = await account();
+      const guestCookie = await createGuest();
       const { host, guest, a, b, start, finish, players, saved, save } =
-        await play(30, await account());
+        await play(30, ownerCookie, guestCookie);
       const insert = prisma.matchParticipant.create.bind(
         prisma.matchParticipant,
       );
@@ -1402,6 +1480,18 @@ describe('Rooms (e2e)', () => {
         reason: 'INACTIVITY',
       });
       expect(await stored(start.gameId)).toEqual(first);
+      const results = await history(ownerCookie).expect(200);
+      expect(results.body).toMatchObject(
+        [rematch, start.gameId].map((gameId) => ({
+          gameId,
+          reason: 'INACTIVITY',
+          outcome: 'DRAW',
+          overtimeCount: 0,
+          overtimeSeconds: 0,
+          totalSeconds: 30,
+        })),
+      );
+      await history(guestCookie).expect(403);
     });
 
     it('reports exhausted retries and leaves no partial rows', async () => {
@@ -1475,10 +1565,11 @@ describe('Rooms (e2e)', () => {
     it.each([false, true])(
       'resolves both offline at the deadline (leader: %s)',
       async (leading) => {
+        const ownerCookie = await account();
         const { host, guest, answer, at, start, winner, saved } = await play(
           30,
           undefined,
-          await account(),
+          ownerCookie,
         );
         expect(await answer(host, 29000, leading ? 8 : 7)).toMatchObject({
           correct: leading,
@@ -1501,6 +1592,14 @@ describe('Rooms (e2e)', () => {
             expect.objectContaining({ role: 'GUEST', userId: accounts[0] }),
           ]),
         });
+        const results = await history(ownerCookie).expect(200);
+        expect(results.body).toMatchObject([
+          {
+            gameId: start.gameId,
+            reason: leading ? 'SCORE' : 'BOTH_OFFLINE',
+            outcome: leading ? 'LOSS' : 'DRAW',
+          },
+        ]);
         const finishes = broadcast.mock.calls
           .map(([packet]) => packet.data as unknown[])
           .filter(([event]) => event === 'game:finish');
