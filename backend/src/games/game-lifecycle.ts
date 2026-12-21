@@ -1,3 +1,4 @@
+import { type GameAnswer, rejectAnswer } from './game-answer';
 import { randomUUID } from 'node:crypto';
 import type { Room } from '../rooms/room';
 import { isRoomReady } from '../rooms/room-readiness';
@@ -187,6 +188,46 @@ export class GameLifecycle {
     }
   }
 
+  answer(
+    room: Room,
+    playerId: string,
+    input: GameAnswer,
+    questionAtReceipt: string | undefined,
+    elapsedMs: number,
+  ) {
+    const { gameId, questionId, attemptId, answer } = input;
+    const running = this.games.get(room.id);
+    if (!running || running.state.gameId !== gameId)
+      return rejectAnswer('GAME_NOT_FOUND', 'Nie znaleziono meczu.');
+    if (running.attempts.get(playerId)?.has(attemptId))
+      return rejectAnswer(
+        'DUPLICATE_ATTEMPT',
+        'Ta próba została już oceniona.',
+      );
+    const player = running.state.players.find((p) => p.id === playerId);
+    if (!player) return rejectAnswer('NOT_IN_ROOM', 'Brak gracza w meczu.');
+    const task = running.questions.get(player.questionIndex);
+    if (questionAtReceipt !== questionId || !task || task.id !== questionId)
+      return rejectAnswer('STALE_QUESTION', 'To nie jest bieżące pytanie.');
+    const correct = answer === task.answer;
+    if (
+      !this.recordAttempt(room, gameId, {
+        playerId,
+        attemptId,
+        correct,
+        elapsedMs,
+      })
+    )
+      return rejectAnswer('INVALID_STATE', 'Nie można teraz odpowiedzieć.');
+    return {
+      ok: true as const,
+      attemptId,
+      correct,
+      score: player.score,
+      attempts: player.attempts,
+    };
+  }
+
   // Input is an already validated server assessment, never a client payload.
   recordAttempt(room: Room, gameId: string, attempt: AssessedAttempt) {
     const running = this.games.get(room.id);
@@ -225,7 +266,12 @@ export class GameLifecycle {
   }
 
   // The caller drains on-time assessments before closing this exact period.
-  periodElapsed(room: Room, gameId: string, overtimeCount: number) {
+  periodElapsed(
+    room: Room,
+    gameId: string,
+    overtimeCount: number,
+    bothOffline = room.players.every((player) => !player.isConnected),
+  ) {
     const running = this.games.get(room.id);
     if (!running || room.status !== RoomStatus.PLAYING) return;
     const game = running.state;
@@ -239,7 +285,7 @@ export class GameLifecycle {
     const [a, b] = game.players;
     const totalSeconds = periodSeconds(game);
     const winner = a.score === b.score ? null : a.score > b.score ? a : b;
-    const bothOffline = room.players.every((player) => !player.isConnected);
+
     if (
       !winner &&
       !bothOffline &&

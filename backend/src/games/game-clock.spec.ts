@@ -1,3 +1,6 @@
+import { parseAnswer } from './game-answer';
+import { generateTask } from '../math/generate-task';
+jest.mock('../math/generate-task');
 import { RoomsService } from '../rooms/rooms.service';
 import { RoomStoreService } from '../rooms/room-store.service';
 import { RoomStatus } from '../rooms/room-status';
@@ -40,16 +43,186 @@ function setup(durationSeconds: GameSettings['durationSeconds'] = 30) {
     time = ms;
     jest.advanceTimersToNextTimer();
   }
-  return { room, clock, receive, tick, publish, games, start };
+  return {
+    room,
+    clock,
+    receive,
+    tick,
+    publish,
+    games,
+    start,
+    id,
+    setTime: (ms: number) => {
+      time = ms;
+    },
+  };
 }
 
 describe('server match clock', () => {
   beforeEach(() => {
     jest.useFakeTimers();
+    jest.mocked(generateTask).mockReturnValue({
+      id: 'q',
+      operation: 'addition',
+      difficulty: 'easy',
+      left: 5,
+      right: 3,
+      answer: 8,
+    });
   });
   afterEach(() => {
     jest.restoreAllMocks();
     jest.useRealTimers();
+  });
+
+  it.each(['', '   ', '1.2', '8e0', '0x8', true, null, [], {}, Infinity, 1.2])(
+    'rejects invalid input %j',
+    (answer) => {
+      expect(
+        parseAnswer({ gameId: 'g', questionId: 'q', attemptId: 'a', answer }),
+      ).toBeUndefined();
+    },
+  );
+  it.each([
+    [5, 3, '08'],
+    [5, 3, 8],
+    [5, -5, 0],
+    [3, -5, '-2'],
+  ] as const)(
+    'compares %i plus %i numerically with %s',
+    async (left, right, answer) => {
+      const { clock, room, games, id } = setup();
+      jest.mocked(generateTask).mockReturnValueOnce({
+        id: 'q',
+        operation: right < 0 ? 'subtraction' : 'addition',
+        difficulty: 'easy',
+        left,
+        right: Math.abs(right),
+        answer: left + right,
+      });
+      games.startQuestions(room, id, jest.fn());
+      const input = parseAnswer({
+        gameId: id,
+        questionId: 'q',
+        attemptId: 'a',
+        answer,
+      })!;
+      expect(
+        await clock.answer(
+          room,
+          'a',
+          input,
+          async () => true,
+          () => true,
+        ),
+      ).toMatchObject({ ok: true, score: 1, attempts: 1 });
+    },
+  );
+
+  it('rejects a peer question submitted before the previous hit is confirmed', async () => {
+    const { clock, room, games, id } = setup();
+    games.startQuestions(room, id, jest.fn());
+    jest.mocked(generateTask).mockReturnValueOnce({
+      id: 'next',
+      operation: 'addition',
+      difficulty: 'easy',
+      left: 5,
+      right: 3,
+      answer: 8,
+    });
+    const submit = (player: string, questionId: string) =>
+      clock.answer(
+        room,
+        player,
+        { gameId: id, questionId, attemptId: questionId, answer: 8 },
+        async () => true,
+        () => true,
+      );
+    await submit('b', 'q');
+    expect(
+      await Promise.all([submit('a', 'q'), submit('a', 'next')]),
+    ).toMatchObject([
+      { ok: true, score: 1 },
+      { error: { code: 'STALE_QUESTION' } },
+    ]);
+    expect(await submit('a', 'next')).toMatchObject({
+      ok: true,
+      score: 2,
+      attempts: 2,
+    });
+  });
+  it.each([30000, 35000])(
+    'drains simultaneous answers at %i before expiry despite reversed session checks',
+    async (end) => {
+      const { room, clock, games, id, setTime, tick, publish, receive } =
+        setup();
+      if (end > 30000) receive(29999);
+      games.startQuestions(room, id, jest.fn());
+      setTime(end);
+      let release!: (valid: boolean) => void;
+      const delayed = new Promise<boolean>((resolve) => {
+        release = resolve;
+      });
+      const input = {
+        gameId: id,
+        questionId: 'q',
+        attemptId: 'same',
+        answer: 8,
+      };
+      const submit = (player: string, auth = Promise.resolve(true)) =>
+        clock.answer(
+          room,
+          player,
+          input,
+          () => auth,
+          () => true,
+        );
+      const results = Promise.all([
+        submit('a', delayed),
+        submit('a'),
+        submit('b'),
+      ]);
+      tick(end + 1);
+      await Promise.resolve();
+      release(true);
+      expect(await results).toMatchObject([
+        { ok: true, score: 1 },
+        { ok: false, error: { code: 'DUPLICATE_ATTEMPT' } },
+        { ok: true, score: 1, attempts: 1 },
+      ]);
+      expect(publish).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          phase: 'OVERTIME',
+          periodEndsAt: 100000 + end + 5000,
+        }),
+      );
+    },
+  );
+  it('rejects a lost binding and a late answer without extending inactivity', async () => {
+    const { room, clock, games, id, setTime } = setup();
+    games.startQuestions(room, id, jest.fn());
+    const input = { gameId: id, questionId: 'q', attemptId: 'same', answer: 8 };
+    setTime(30000);
+    let bound = true;
+    const pending = clock.answer(
+      room,
+      'a',
+      input,
+      async () => true,
+      () => bound,
+    );
+    bound = false;
+    setTime(30001);
+    const late = clock.answer(
+      room,
+      'b',
+      input,
+      async () => true,
+      () => true,
+    );
+    expect(await pending).toMatchObject({ error: { code: 'NOT_IN_ROOM' } });
+    expect(await late).toMatchObject({ error: { code: 'GAME_FINISHED' } });
+    expect(room.status).toBe(RoomStatus.FINISHED);
   });
 
   describe.each(DURATIONS_SECONDS)('%i seconds', (duration) => {
