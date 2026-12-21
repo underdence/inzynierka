@@ -9,6 +9,26 @@ import {
   QUESTION_RULES,
   type GameSettings,
 } from './game-rules';
+import type { MathTask } from '../math/math.types';
+import { randomInt } from '../math/random-int';
+
+const operations = [
+  'addition',
+  'subtraction',
+  'multiplication',
+  'division',
+] as const;
+
+export interface GameQuestion extends Pick<
+  MathTask,
+  'operation' | 'left' | 'right'
+> {
+  gameId: string;
+  questionId: string;
+  index: number;
+}
+
+type SendQuestion = (playerId: string, question: GameQuestion) => void;
 
 interface Game {
   gameId: string;
@@ -26,6 +46,8 @@ interface Game {
 
 interface RunningGame {
   state: Game;
+  questions: Map<number, MathTask>;
+  sendQuestion?: SendQuestion;
   attempts: Map<string, Set<string>>;
   lastAttemptMs: number;
 }
@@ -74,6 +96,7 @@ export class GameLifecycle {
     };
     this.games.set(room.id, {
       state,
+      questions: new Map(),
       attempts: new Map(state.players.map(({ id }) => [id, new Set<string>()])),
       lastAttemptMs: 0,
     });
@@ -120,6 +143,50 @@ export class GameLifecycle {
     return structuredClone(game);
   }
 
+  currentQuestion(
+    room: Room,
+    gameId: string,
+    playerId: string,
+  ): GameQuestion | undefined {
+    const running = this.games.get(room.id);
+    if (
+      !running ||
+      room.status !== RoomStatus.PLAYING ||
+      running.state.gameId !== gameId
+    )
+      return;
+    const player = running.state.players.find((p) => p.id === playerId);
+    if (!player || running.state.phase === 'COUNTDOWN') return;
+    const index = player.questionIndex;
+    let task = running.questions.get(index);
+    if (!task) {
+      const operation = operations[randomInt(0, operations.length - 1)];
+      task = QUESTION_RULES.generate(
+        operation,
+        running.state.settings.difficulty,
+      );
+      running.questions.set(index, task);
+    }
+    const { id: questionId, operation, left, right } = task;
+    return { gameId, questionId, index, operation, left, right };
+  }
+
+  startQuestions(room: Room, gameId: string, send: SendQuestion) {
+    const running = this.games.get(room.id);
+    if (
+      !running ||
+      running.state.gameId !== gameId ||
+      running.state.phase !== 'ACTIVE' ||
+      running.sendQuestion
+    )
+      return;
+    running.sendQuestion = send;
+    for (const { id } of running.state.players) {
+      const question = this.currentQuestion(room, gameId, id);
+      if (question) send(id, question);
+    }
+  }
+
   // Input is an already validated server assessment, never a client payload.
   recordAttempt(room: Room, gameId: string, attempt: AssessedAttempt) {
     const running = this.games.get(room.id);
@@ -146,6 +213,14 @@ export class GameLifecycle {
     const outcome = correct ? QUESTION_RULES.correct : QUESTION_RULES.incorrect;
     player.score += outcome.points;
     player.questionIndex += outcome.advance;
+    if (outcome.advance) {
+      // Keep every position until both players have passed it.
+      const previous = player.questionIndex - outcome.advance;
+      if (game.players.every((p) => p.questionIndex > previous))
+        running.questions.delete(previous);
+      const question = this.currentQuestion(room, gameId, playerId);
+      if (question) running.sendQuestion?.(playerId, question);
+    }
     return structuredClone(game);
   }
 

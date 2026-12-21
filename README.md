@@ -813,10 +813,10 @@ sesję pierwszego gracza i potwierdza obecność obu uczestników w kanale
 1. Po `room:state` ze stanem `READY` serwer wysyła obu graczom `game:start`
    z fazą `COUNTDOWN` i wersją 1. Tylko serwer wysyła to zdarzenie.
 2. Po 3 s serwer sprawdza połączenia i gotowość obu graczy. Wysyła
-   `game:state` z fazą `ACTIVE`, wersją 2 i wynikiem 0–0, a następnie
-   `room:state` ze stanem `PLAYING`.
+   `game:state` z fazą `ACTIVE`, wersją 2 i wynikiem 0–0. Następnie każdy
+   gracz otrzymuje `game:question` i `room:state` ze stanem `PLAYING`.
 
-Oba zdarzenia meczu zawierają `gameId`, `phase`, `version`, `difficulty`,
+Zdarzenia `game:start` i `game:state` zawierają `gameId`, `phase`, `version`, `difficulty`,
 `durationSeconds`, `overtimeCount` i listę `players` z polami `id`, `score`
 i `attempts`. Czasy są podane w milisekundach od epoki Unix. `serverNow`
 oznacza czas serwera, `startsAt` wspólny termin startu, a `periodEndsAt`
@@ -839,6 +839,33 @@ ustawienia i czasy obu klientów. Sprawdzają też pojedynczy start,
 blokadę zmian i anulowanie odliczania. Testy jednostkowe w
 `backend/src/realtime/realtime.gateway.spec.ts` obejmują utratę sesji,
 rozłączenie podczas weryfikacji i usuwanie timerów przy zamykaniu modułu.
+
+## Pytania w pojedynku
+
+Backend generuje wspólną sekwencję działań dla obu graczy. Na tym samym
+indeksie obaj otrzymują to samo działanie i ten sam identyfikator pytania.
+Każdy zaczyna od indeksu 1 i rozwiązuje zadania we własnym tempie.
+Dogrywka zachowuje kolejność pytań i postęp obu graczy.
+
+### Komunikacja Socket.IO
+
+Po przejściu do fazy `ACTIVE` serwer wysyła każdemu graczowi prywatnie
+`game:question` z polami `gameId`, `questionId`, `index`, `operation`, `left`
+i `right`. Pole `operation` określa działanie (`addition`, `subtraction`,
+`multiplication` lub `division`), a `left` i `right` to jego argumenty.
+Zdarzenie zawiera tylko bieżące pytanie, bez rozwiązania i kolejnych zadań.
+
+Gdy serwer odnotuje poprawną odpowiedź, wysyła następne pytanie tylko
+temu graczowi. Po błędzie `questionId` i `index` pozostają bez zmian.
+Serwer przechowuje każde działanie w pamięci, dopóki obaj gracze
+nie przejdą do następnego pytania.
+
+### Testy
+
+Testy w `backend/src/games/game-lifecycle.spec.ts` sprawdzają kolejność
+zadań przy różnym tempie gry i w dogrywkach. Testy E2E w
+`backend/test/rooms.e2e-spec.ts` sprawdzają treść i odbiorców zdarzenia
+`game:question` na dwóch połączeniach Socket.IO.
 
 ## Opuszczanie i wygasanie pokojów
 

@@ -1,3 +1,5 @@
+import type { GameQuestion } from '../src/games/game-lifecycle';
+import { RoomsService } from '../src/rooms/rooms.service';
 import type { Namespace } from 'socket.io';
 import { RealtimeGateway } from '../src/realtime/realtime.gateway';
 import { RoomStoreService } from '../src/rooms/room-store.service';
@@ -531,10 +533,12 @@ describe('Rooms (e2e)', () => {
     }[] = [];
     const states: unknown[] = [];
     const cancellations: unknown[] = [];
+    const questions: GameQuestion[] = [];
+    socket.on('game:question', (value: GameQuestion) => questions.push(value));
     socket.on('game:start', (value) => starts.push(value));
     socket.on('game:state', (value) => states.push(value));
     socket.on('game:cancelled', (value) => cancellations.push(value));
-    return { starts, states, cancellations };
+    return { starts, states, cancellations, questions };
   }
 
   async function readyRoom() {
@@ -646,6 +650,7 @@ describe('Rooms (e2e)', () => {
             error: { code: 'INVALID_STATE' },
           });
         expect(events.starts).toHaveLength(1);
+        expect(events.questions).toEqual([]);
         const [start] = events.starts;
         expect(start).toEqual({
           gameId: expect.any(String),
@@ -684,6 +689,39 @@ describe('Rooms (e2e)', () => {
           (events.states[0] as { serverNow: number }).serverNow,
         ).toBeGreaterThanOrEqual(start.startsAt);
         expect(other).toEqual(events);
+        const shape = {
+          gameId: start.gameId,
+          questionId: expect.any(String),
+          operation: expect.stringMatching(
+            /^(addition|subtraction|multiplication|division)$/,
+          ),
+          left: expect.any(Number),
+          right: expect.any(Number),
+        };
+        expect(events.questions).toEqual([{ ...shape, index: 1 }]);
+        const stored = app.get(RoomStoreService).get(room.code)!;
+        const games = app.get(RoomsService).games;
+        const playerId = room.players.find((p) => p.role === role)!.id;
+        const assess = (correct: boolean, attemptId: string) =>
+          games.recordAttempt(stored, start.gameId, {
+            playerId,
+            correct,
+            attemptId,
+            elapsedMs: 100,
+          });
+        assess(false, 'miss');
+        await checkConnection(first);
+        expect(events.questions).toHaveLength(1);
+        assess(true, 'hit');
+        await Promise.all([checkConnection(first), checkConnection(second)]);
+        expect(events.questions).toEqual([
+          other.questions[0],
+          { ...shape, index: 2 },
+        ]);
+        expect(events.questions[1].questionId).not.toBe(
+          events.questions[0].questionId,
+        );
+        expect(other.questions).toHaveLength(1);
         for (const received of states)
           expect(received).toEqual([
             waiting,

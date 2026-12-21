@@ -43,6 +43,107 @@ function attempt(
 }
 
 describe('Game lifecycle', () => {
+  it.each([
+    ['easy', 0, 'addition', 0, 20],
+    ['easy', 0.25, 'subtraction', 20, 0],
+    ['medium', 0.25, 'subtraction', 0, 100],
+    ['hard', 0.25, 'subtraction', 0, 1000],
+    ['hard', 0.5, 'multiplication', 2, 50],
+    ['hard', 0.75, 'division', 100, 2],
+  ] as const)(
+    'uses %s ranges for draw %s (%s)',
+    (difficulty, draw, operation, left, right) => {
+      const { games, room, rooms, connection, play } = setup();
+      rooms.updateLobby(connection('a'), 'settings', {
+        difficulty,
+        durationSeconds: 30,
+      });
+      const gameId = play();
+      const random = jest
+        .spyOn(Math, 'random')
+        .mockReturnValueOnce(draw)
+        .mockReturnValueOnce(0)
+        .mockReturnValueOnce(0.99999);
+      try {
+        expect(games.currentQuestion(room, gameId, 'a')).toEqual({
+          gameId,
+          questionId: expect.any(String),
+          index: 1,
+          operation,
+          left,
+          right,
+        });
+      } finally {
+        random.mockRestore();
+      }
+    },
+  );
+
+  it('retains the entire gap beyond the easy pool and lets either player lead', () => {
+    const { games, room, play } = setup();
+    const id = play();
+    const current = (player: string) => games.currentQuestion(room, id, player);
+    const sequence = [current('a')];
+    for (let i = 1; i <= 1000; i++) {
+      games.recordAttempt(room, id, attempt('a', i, true, String(i)));
+      sequence.push(current('a'));
+    }
+    expect(new Set(sequence.map((q) => q?.questionId)).size).toBe(1001);
+    expect(sequence.map((q) => q?.index)).toEqual(
+      sequence.map((_, i) => i + 1),
+    );
+    expect(current('b')).toEqual(sequence[0]);
+    const caughtUp = sequence.map((_, i) => {
+      const question = current('b');
+      games.recordAttempt(room, id, attempt('b', 1000 + i, true, String(i)));
+      return question;
+    });
+    expect(caughtUp).toEqual(sequence);
+    expect(current('b')?.index).toBe(1002);
+    games.recordAttempt(room, id, attempt('a', 2001, true, 'catch-up'));
+    expect(current('a')).toEqual(current('b'));
+  });
+
+  it('preserves questions through misses and overtimes and closes access on finish', () => {
+    const { games, room, countdown } = setup();
+    const { gameId } = countdown();
+    const current = (player: string) =>
+      games.currentQuestion(room, gameId, player);
+    expect(current('a')).toBeUndefined();
+    games.countdownElapsed(room, gameId);
+    expect(current('outsider')).toBeUndefined();
+    expect(games.currentQuestion(room, 'other', 'a')).toBeUndefined();
+    const send = jest.fn();
+    games.startQuestions(room, gameId, send);
+    games.startQuestions(room, gameId, send);
+    const first = current('a');
+    expect(send.mock.calls).toEqual([
+      ['a', first],
+      ['b', first],
+    ]);
+    for (let period = 0; period < 4; period++) {
+      const end = 30000 + period * 5000;
+      games.recordAttempt(
+        room,
+        gameId,
+        attempt('b', end, false, String(period)),
+      );
+      expect(games.periodElapsed(room, gameId, period)?.phase).toBe('OVERTIME');
+      expect(current('a')).toEqual(first);
+      expect(current('b')).toEqual(first);
+    }
+    expect(send).toHaveBeenCalledTimes(2);
+    const hit = attempt('b', 46000);
+    games.recordAttempt(room, gameId, hit);
+    games.recordAttempt(room, gameId, hit);
+    expect(send).toHaveBeenCalledTimes(3);
+    expect(send).toHaveBeenLastCalledWith('b', current('b'));
+    expect(current('b')?.index).toBe(2);
+    expect(current('a')).toEqual(first);
+    games.periodElapsed(room, gameId, 4);
+    expect(current('b')).toBeUndefined();
+  });
+
   it('locks the same settings through play and consecutive overtimes', () => {
     const { room, rooms, games, connection, play } = setup();
     const settings = { difficulty: 'hard', durationSeconds: 90 };
