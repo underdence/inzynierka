@@ -534,13 +534,15 @@ describe('Rooms (e2e)', () => {
       periodEndsAt: number;
     }[] = [];
     const states: unknown[] = [];
+    const finishes: unknown[] = [];
+    socket.on('game:finish', (value) => finishes.push(value));
     const cancellations: unknown[] = [];
     const questions: GameQuestion[] = [];
     socket.on('game:question', (value: GameQuestion) => questions.push(value));
     socket.on('game:start', (value) => starts.push(value));
     socket.on('game:state', (value) => states.push(value));
     socket.on('game:cancelled', (value) => cancellations.push(value));
-    return { starts, states, cancellations, questions };
+    return { starts, states, finishes, cancellations, questions };
   }
 
   async function readyRoom() {
@@ -839,7 +841,10 @@ describe('Rooms (e2e)', () => {
             progress(8, 1, 4, 1),
           ]);
           expect(other.states).toEqual(events.states);
+          expect(events.finishes).toEqual([]);
+          expect(other.finishes).toEqual([]);
           expect(isolated).toEqual({
+            finishes: [],
             starts: [],
             states: [],
             questions: [],
@@ -927,6 +932,59 @@ describe('Rooms (e2e)', () => {
       });
       expect(states).toEqual([[changed], [changed]]);
     });
+  });
+
+  it('delivers the same finish once to both players and rejects later answers', async () => {
+    const { host, guest, room, events } = await readyRoom();
+    const peer = gameEvents(guest);
+    await Promise.all(
+      [host, guest].map(
+        (socket) =>
+          new Promise<void>((resolve) =>
+            socket.once('game:state', () => resolve()),
+          ),
+      ),
+    );
+    const outsider = (await fullRoom()).host;
+    const isolated = gameEvents(outsider);
+    const [start] = events.starts;
+    const clock = app.get(RoomsService).clock;
+    const now = jest
+      .spyOn(clock, 'now')
+      .mockReturnValue(clock.now() + room.settings.durationSeconds * 1000 + 1);
+    try {
+      for (const socket of [host, guest]) {
+        expect(
+          await socket.timeout(3000).emitWithAck('game:answer', {
+            gameId: start.gameId,
+            questionId: events.questions[0].questionId,
+            attemptId: 'late',
+            answer: 0,
+          }),
+        ).toMatchObject({ error: { code: 'GAME_FINISHED' } });
+      }
+      await Promise.all(
+        [host, guest, outsider].map((socket) => checkConnection(socket)),
+      );
+      expect(events.finishes).toEqual([
+        {
+          ...start,
+          phase: 'FINISHED',
+          version: 3,
+          serverNow: expect.any(Number),
+          winnerId: null,
+          reason: 'INACTIVITY',
+          overtimeSeconds: 0,
+          totalSeconds: room.settings.durationSeconds,
+        },
+      ]);
+      expect(peer.finishes).toEqual(events.finishes);
+      expect(isolated.finishes).toEqual([]);
+      expect(events.states).toHaveLength(1);
+      expect(peer.states).toEqual(events.states);
+    } finally {
+      now.mockRestore();
+    }
   });
 
   describe('lobby departures', () => {

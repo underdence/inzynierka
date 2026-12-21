@@ -1,7 +1,12 @@
 import { type GameAnswer, rejectAnswer } from './game-answer';
 import { RoomStatus } from '../rooms/room-status';
 import type { Room } from '../rooms/room';
-import type { GameLifecycle, Game, AssessedAttempt } from './game-lifecycle';
+import type {
+  GameLifecycle,
+  Game,
+  FinishedGame,
+  AssessedAttempt,
+} from './game-lifecycle';
 import { OVERTIME_SECONDS } from './game-rules';
 
 interface Match {
@@ -18,10 +23,9 @@ interface Match {
 }
 
 // Project monotonic time onto the Unix timeline announced at countdown.
-function snapshot(match: Match, game: Game, now: number) {
-  return {
+function snapshot(match: Match, game: Game | FinishedGame, now: number) {
+  const state = {
     gameId: game.gameId,
-    phase: game.phase,
     ...game.settings,
     startsAt: match.startsAt,
     serverNow: match.startsAt + (now - match.start),
@@ -34,6 +38,9 @@ function snapshot(match: Match, game: Game, now: number) {
       attempts,
     })),
   };
+  if (game.phase !== 'FINISHED') return { ...state, phase: game.phase };
+  const { phase, winnerId, reason, overtimeSeconds, totalSeconds } = game;
+  return { ...state, phase, winnerId, reason, overtimeSeconds, totalSeconds };
 }
 
 export class GameClock {
@@ -176,6 +183,8 @@ export class GameClock {
       );
       if (next?.phase !== 'OVERTIME') {
         this.matches.delete(room.id);
+        if (next?.phase === 'FINISHED')
+          match.publish(snapshot(match, next, this.now()));
         return;
       }
       match.period++;

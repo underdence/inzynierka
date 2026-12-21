@@ -730,7 +730,9 @@ export class RealtimeGateway
         const active =
           sockets &&
           clock.activate(room, gameId, start, startsAt, (current) => {
-            namespace.to('room:' + room.id).emit('game:state', current);
+            const event =
+              current.phase === 'FINISHED' ? 'game:finish' : 'game:state';
+            namespace.to('room:' + room.id).emit(event, current);
           });
         if (!sockets || active === undefined) {
           this.cancelCountdown(namespace, room, 'DISCONNECTED');
