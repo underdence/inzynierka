@@ -1,3 +1,4 @@
+import type { MatchResultsService } from '../games/match-results.service';
 import { UnauthorizedException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import type { Namespace, Socket } from 'socket.io';
@@ -54,6 +55,9 @@ describe('RealtimeGateway - room:create', () => {
       new ConfigService(),
       { resolve } as unknown as PlayerIdentityService,
       roomsService,
+      {
+        save: jest.fn().mockResolvedValue(undefined),
+      } as unknown as MatchResultsService,
     );
   });
 
@@ -304,6 +308,9 @@ describe('RealtimeGateway - room:create', () => {
         new ConfigService(),
         { resolve } as unknown as PlayerIdentityService,
         roomsService,
+        {
+          save: jest.fn().mockResolvedValue(undefined),
+        } as unknown as MatchResultsService,
       );
     });
 
@@ -515,6 +522,9 @@ describe('RealtimeGateway - room:create', () => {
         new ConfigService(),
         { resolve } as unknown as PlayerIdentityService,
         roomsService,
+        {
+          save: jest.fn().mockResolvedValue(undefined),
+        } as unknown as MatchResultsService,
       );
     });
 

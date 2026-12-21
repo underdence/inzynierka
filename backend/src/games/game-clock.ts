@@ -43,6 +43,11 @@ function snapshot(match: Match, game: Game | FinishedGame, now: number) {
   return { ...state, phase, winnerId, reason, overtimeSeconds, totalSeconds };
 }
 
+export type FinalScore = Extract<
+  ReturnType<typeof snapshot>,
+  { phase: 'FINISHED' }
+>;
+
 export class GameClock {
   private readonly matches = new Map<string, Match>();
 
