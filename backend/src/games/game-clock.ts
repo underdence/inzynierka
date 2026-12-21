@@ -10,6 +10,7 @@ interface Match {
   startsAt: number;
   deadline: number;
   period: number;
+  version: number;
   publish: (state: ReturnType<typeof snapshot>) => void;
   pending?: Promise<void>;
   offlineSince?: number;
@@ -26,7 +27,7 @@ function snapshot(match: Match, game: Game, now: number) {
     serverNow: match.startsAt + (now - match.start),
     periodEndsAt: match.startsAt + (match.deadline - match.start),
     overtimeCount: game.overtimeCount,
-    version: 2 + game.overtimeCount,
+    version: ++match.version,
     players: game.players.map(({ id, score, attempts }) => ({
       id,
       score,
@@ -60,6 +61,7 @@ export class GameClock {
       startsAt,
       publish,
       period: 0,
+      version: 1, // COUNTDOWN was already sent.
       deadline: start + game.settings.durationSeconds * 1000,
     };
     this.matches.set(room.id, match);
@@ -81,11 +83,13 @@ export class GameClock {
     this.advance(room, now);
     if (this.matches.get(room.id) !== match) return;
     const attempt = assess();
-    if (attempt)
-      return this.games.recordAttempt(room, gameId, {
-        ...attempt,
-        elapsedMs: now - match.start,
-      });
+    if (!attempt) return;
+    const game = this.games.recordAttempt(room, gameId, {
+      ...attempt,
+      elapsedMs: now - match.start,
+    });
+    if (game) match.publish(snapshot(match, game, now));
+    return game;
   }
 
   // Start session checks concurrently, but commit in server receipt order.
@@ -123,13 +127,17 @@ export class GameClock {
       if (this.matches.get(room.id) !== match) return finished();
       this.advance(room, received);
       if (this.matches.get(room.id) !== match) return finished();
-      return this.games.answer(
+      const assessment = this.games.answer(
         room,
         playerId,
         input,
         questionAtReceipt,
         received - match.start,
       );
+      if (!assessment.ok) return assessment;
+      const { game, ...ack } = assessment;
+      match.publish(snapshot(match, game, this.now()));
+      return ack;
     });
     const resume = () => {
       if (match.pending !== pending || this.matches.get(room.id) !== match)
@@ -172,7 +180,7 @@ export class GameClock {
       }
       match.period++;
       match.deadline += OVERTIME_SECONDS * 1000;
-      match.publish(snapshot(match, next, now));
+      match.publish(snapshot(match, next, this.now()));
     }
     if (match.pending || match.timer !== undefined) return;
     const period = match.period;
