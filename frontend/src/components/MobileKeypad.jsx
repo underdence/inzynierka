@@ -1,8 +1,11 @@
 import styles from "../App.module.scss";
 
-export default function MobileKeypad({ loading, pressKey }) {
+export default function MobileKeypad({ loading, pressKey, className = "" }) {
   return (
-    <div className={styles.mobileKeypad} aria-label="Klawiatura odpowiedzi">
+    <div
+      className={`${styles.mobileKeypad} ${className}`}
+      aria-label="Klawiatura odpowiedzi"
+    >
       {[
         "1",
         "2",

@@ -2,6 +2,7 @@ import styles from "../App.module.scss";
 import { getProfileStats, chartDifficulties } from "../utils/profileStats";
 import ProfileChart from "./ProfileChart";
 import TrainingHistory from "./TrainingHistory";
+import MatchHistory from "./MatchHistory";
 
 export default function ProfileView({
   playerSession,
@@ -30,7 +31,8 @@ export default function ProfileView({
           <p>{playerSession.player.email}</p>
         </div>
       </div>
-      {historyLoading && <p role="status">Pobieranie statystyk...</p>}
+      <MatchHistory go={go} playerId={playerSession.player.id} />
+      {historyLoading && <p role="status">Pobieranie statystyk treningów...</p>}
       {historyError && (
         <p role="alert" className={styles.notice}>
           {historyError}

@@ -13,7 +13,9 @@ export default function AccountView({
   return (
     <section className={styles.accountPage}>
       <h1>{accountMode === "login" ? "Zaloguj się" : "Utwórz konto"}</h1>
-      <p>Po zalogowaniu ukończone treningi zapiszą się w historii.</p>
+      <p>
+        Po zalogowaniu ukończone treningi i pojedynki zapiszą się w historii.
+      </p>
       <form className={styles.accountForm} onSubmit={submitAccount}>
         <label htmlFor="account-email">Adres e-mail</label>
         <input

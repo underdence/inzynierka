@@ -10,6 +10,8 @@ import AccountView from "./components/AccountView";
 import HomeView from "./components/HomeView";
 import TrainingView from "./components/TrainingView";
 import { useTraining } from "./hooks/useTraining";
+import { duelStorage, useDuel } from "./hooks/useDuel";
+import { readResume } from "./duel/DuelClient";
 
 const getErrorMessage = (error, fallback) =>
   error instanceof Error ? error.message : fallback;
@@ -32,8 +34,10 @@ export default function App() {
     setTheme(nextTheme);
   };
 
-  const [view, setView] = useState("start");
-  const [lastNavView, setLastNavView] = useState("start");
+  const [view, setView] = useState(() =>
+    readResume(duelStorage()) ? "duel" : "start",
+  );
+  const [lastNavView, setLastNavView] = useState(view);
   const [isCompact, setIsCompact] = useState(
     () => window.matchMedia("(max-width: 760px)").matches,
   );
@@ -50,12 +54,13 @@ export default function App() {
   const [historyLoading, setHistoryLoading] = useState(false);
 
   const session = useTraining(playerSession.status);
+  const duel = useDuel(playerSession, view === "duel");
   const { stage, active, reset } = session;
   const mainRef = useRef(null);
 
   useLayoutEffect(() => {
     mainRef.current?.scrollTo(0, 0);
-  }, [view, stage]);
+  }, [view, stage, duel.game?.phase]);
 
   useEffect(() => {
     const query = window.matchMedia("(max-width: 760px)");
@@ -64,7 +69,31 @@ export default function App() {
     return () => query.removeEventListener("change", update);
   }, []);
 
-  const go = (nextView) => {
+  const exitDuel = async () => {
+    if (duel.inMatch || duel.pending) {
+      setView("duel");
+      setLastNavView("duel");
+      duel.client?.patch({
+        notice: duel.inMatch
+          ? "Dokończ pojedynek przed zmianą widoku lub wylogowaniem."
+          : "Poczekaj na zakończenie operacji w pokoju.",
+      });
+      return false;
+    }
+    if (duel.room) {
+      if (
+        duel.game?.phase !== "FINISHED" &&
+        !window.confirm(
+          "Opuścić pokój? Wyjście gospodarza zamknie pokój dla obu graczy.",
+        )
+      )
+        return false;
+      return duel.client.leave();
+    }
+    return true;
+  };
+
+  const go = async (nextView) => {
     if (view === nextView) return;
     if (
       view === "training" &&
@@ -72,6 +101,7 @@ export default function App() {
       !window.confirm("Trening jeszcze trwa. Przerwać go i przejść dalej?")
     )
       return;
+    if (nextView !== "duel" && !(await exitDuel())) return;
     if (nextView === "profile") {
       setHistoryLoading(true);
       setHistoryError("");
@@ -127,6 +157,7 @@ export default function App() {
 
   const signOut = async () => {
     if (accountLoading) return;
+    if (!(await exitDuel())) return;
     setAccountLoading(true);
     setAccountError("");
     try {
@@ -164,7 +195,9 @@ export default function App() {
           ref={mainRef}
           className={`${styles.main} ${view === "profile" ? styles.profileScroll : ""}`}
         >
-          {view === "duel" && <DuelView go={go} />}
+          {view === "duel" && (
+            <DuelView {...{ duel, playerSession, isCompact, go }} />
+          )}
 
           {view === "profile" && playerSession.player?.type === "user" && (
             <ProfileView

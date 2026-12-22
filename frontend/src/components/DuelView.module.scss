@@ -1,0 +1,461 @@
+.page {
+  width: min(100%, 1060px);
+  margin: 0 auto;
+  padding: 8px 0 24px;
+  min-width: 0;
+  align-self: flex-start;
+
+  h1 {
+    margin: 8px 0;
+    font:
+      600 clamp(28px, 3.8vw, 46px)/1.12 "Space Grotesk",
+      sans-serif;
+    letter-spacing: -0.045em;
+  }
+  h2 {
+    margin: 4px 0 12px;
+    font:
+      600 26px "Space Grotesk",
+      sans-serif;
+    letter-spacing: -0.04em;
+  }
+  p {
+    color: var(--muted);
+    line-height: 1.65;
+  }
+  small {
+    color: var(--muted);
+    line-height: 1.6;
+  }
+  button {
+    min-height: 44px;
+  }
+}
+.heading {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 20px;
+  margin-bottom: 24px;
+}
+.connection {
+  flex-shrink: 0;
+  padding: 9px 13px;
+  border: 1px solid var(--stroke);
+  border-radius: 30px;
+  color: var(--muted);
+  font:
+    600 11px "IBM Plex Mono",
+    monospace;
+}
+.connection[data-connected="true"] {
+  color: var(--accent);
+  background: var(--accent-soft);
+  border-color: var(--accent-hover-line);
+}
+.setup {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}
+.card {
+  min-width: 0;
+  padding: 28px;
+  border: 1px solid var(--stroke);
+  border-radius: 21px;
+  background: var(--panel);
+  box-shadow: inset 0 1px var(--inset-highlight);
+}
+.setup .card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 12px;
+}
+.setup p {
+  margin: 0 0 10px;
+}
+.setup button {
+  margin-top: auto;
+  width: 100%;
+}
+.symbol {
+  display: grid;
+  place-items: center;
+  width: 48px;
+  height: 48px;
+  border-radius: 14px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 30px;
+  margin-bottom: 8px;
+}
+.card label {
+  display: block;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 700;
+}
+.codeInput,
+.settings select {
+  width: 100%;
+  min-width: 0;
+  height: 48px;
+  padding: 0 14px;
+  border: 1px solid var(--input-border);
+  border-radius: 10px;
+  background: var(--input-background);
+  color: var(--text);
+}
+.codeInput {
+  font:
+    600 24px "IBM Plex Mono",
+    monospace;
+  letter-spacing: 0.18em;
+  margin-bottom: 10px;
+}
+.rules {
+  padding: 28px 8px 0;
+}
+.rules strong {
+  font-family: "Space Grotesk", sans-serif;
+  font-size: 20px;
+}
+.rules p {
+  margin: 8px 0;
+  font-size: 13px;
+}
+.rules span {
+  color: var(--accent);
+  font:
+    600 11px "IBM Plex Mono",
+    monospace;
+}
+.lobby {
+  display: grid;
+  grid-template-columns: minmax(0, 1.65fr) minmax(240px, 1fr);
+  gap: 16px;
+}
+.roomCode {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-bottom: 8px;
+}
+.roomCode strong {
+  display: block;
+  color: var(--accent);
+  font:
+    600 clamp(28px, 4vw, 40px) "IBM Plex Mono",
+    monospace;
+  letter-spacing: 0.13em;
+  margin-top: 6px;
+  user-select: all;
+}
+.players {
+  display: grid;
+  gap: 10px;
+  margin-top: 24px;
+}
+.player {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 16px 12px;
+  border: 1px solid var(--stroke);
+  border-radius: 14px;
+  background: var(--raised-subtle);
+}
+.player > div {
+  min-width: 0;
+  flex: 1;
+}
+.player strong {
+  display: block;
+  overflow-wrap: anywhere;
+  font-size: 14px;
+}
+.player small {
+  display: block;
+  font-size: 11px;
+}
+.avatar {
+  flex-shrink: 0;
+  width: 38px;
+  height: 38px;
+  display: grid;
+  place-items: center;
+  border-radius: 12px;
+  color: var(--accent);
+  background: var(--accent-soft);
+  font-weight: 800;
+}
+.readiness {
+  color: var(--muted);
+  font:
+    600 10px "IBM Plex Mono",
+    monospace;
+}
+.readiness[data-ready="true"] {
+  color: var(--accent);
+}
+.waiting {
+  border: 1px dashed var(--stroke);
+  border-radius: 14px;
+  padding: 28px 12px;
+  text-align: center;
+  color: var(--muted);
+  font-size: 13px;
+}
+.settings label {
+  margin: 22px 0 8px;
+}
+.settings p,
+.lobby p {
+  font-size: 12px;
+}
+.settings select:disabled {
+  opacity: 0.7;
+}
+.actions {
+  display: flex;
+  align-items: center;
+  justify-content: inherit;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 18px;
+}
+.alert,
+.notice,
+.recovery {
+  padding: 14px 18px;
+  border: 1px solid var(--stroke);
+  border-radius: 12px;
+  font-size: 13px;
+}
+.page .alert {
+  color: var(--notice);
+  background: var(--raised-subtle);
+}
+.page .notice,
+.recovery {
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+.recovery {
+  margin: 16px 0;
+}
+.scoreboard {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  margin-bottom: 14px;
+}
+.score {
+  min-width: 0;
+  padding: 18px 22px;
+  display: grid;
+  gap: 4px;
+  border: 1px solid var(--stroke);
+  border-radius: 18px;
+  background: var(--panel);
+}
+.score > span {
+  font:
+    500 10px/1.6 "IBM Plex Mono",
+    monospace;
+  color: var(--muted);
+}
+.score > span:first-child {
+  color: var(--accent);
+  letter-spacing: 0.08em;
+}
+.score strong {
+  overflow-wrap: anywhere;
+  font:
+    600 18px "Space Grotesk",
+    sans-serif;
+}
+.score b {
+  font:
+    600 42px "Space Grotesk",
+    sans-serif;
+  letter-spacing: -0.05em;
+}
+.score b small {
+  font-size: 14px;
+  font-weight: 500;
+}
+.arena {
+  min-height: 300px;
+  padding: 28px;
+}
+.arena .actions {
+  justify-content: center;
+  margin-bottom: 20px;
+}
+.arena .feedback {
+  min-height: 24px;
+  margin-top: 16px;
+  color: var(--accent);
+}
+.countdown {
+  color: var(--accent);
+  font:
+    700 clamp(80px, 15vw, 130px)/1.3 "Space Grotesk",
+    sans-serif;
+}
+.timer {
+  color: var(--accent);
+  font:
+    600 36px "IBM Plex Mono",
+    monospace;
+  margin-top: 10px;
+}
+.timer small {
+  font-size: 15px;
+}
+.gameHint {
+  text-align: center;
+  font-size: 11px;
+}
+
+@media (max-width: 760px) {
+  .page[data-in-game="true"] {
+    .heading {
+      flex-wrap: nowrap;
+      margin-bottom: 12px;
+    }
+    .heading h1 {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      padding: 0;
+      margin: -1px;
+      overflow: hidden;
+      clip-path: inset(50%);
+    }
+    .score {
+      grid-template-columns: minmax(0, 1fr) auto;
+      gap: 3px 6px;
+    }
+    .score strong {
+      grid-column: 1;
+      grid-row: 2;
+      font-size: 12px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .score b {
+      grid-column: 2;
+      grid-row: 1 / span 2;
+      align-self: center;
+      font-size: 29px;
+      white-space: nowrap;
+    }
+    .score b small {
+      font-size: 10px;
+    }
+    .score > span:not(:first-child) {
+      grid-column: 1 / -1;
+    }
+    .score > span:last-child:not([data-offline="true"]) {
+      display: none;
+    }
+    .arena {
+      padding: 14px 12px;
+    }
+    .timer {
+      font-size: 28px;
+      margin-top: 6px;
+    }
+    .arena .equation {
+      margin: 12px 0;
+    }
+    .arena .feedback {
+      margin-top: 10px;
+      font-size: 10px;
+    }
+    .gameHint {
+      display: none;
+    }
+    .notice,
+    .alert {
+      padding: 8px 12px;
+      font-size: 11px;
+      margin: 8px 0 12px;
+    }
+  }
+  .arena .keypad {
+    gap: 6px;
+    margin-top: 12px;
+  }
+  .arena .keypad button {
+    min-height: 44px;
+  }
+  .heading {
+    flex-wrap: wrap;
+    gap: 10px;
+    margin-bottom: 18px;
+  }
+  .heading h1 {
+    font-size: 30px;
+  }
+  .setup,
+  .lobby {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .card {
+    padding: 20px;
+  }
+  .score {
+    padding: 12px;
+  }
+  .score b {
+    font-size: 32px;
+  }
+  .score strong {
+    font-size: 16px;
+  }
+  .score > span {
+    font-size: 9px;
+  }
+  .arena {
+    min-height: 0;
+    padding: 20px 12px;
+  }
+  .arena h2 {
+    font-size: 30px;
+  }
+  .arena p {
+    font-size: 12px;
+  }
+  .arena .equation {
+    margin: 18px 0;
+  }
+  .arena input {
+    min-height: 46px;
+    padding: 8px;
+    font-size: 20px;
+  }
+  .arena button {
+    min-height: 44px;
+  }
+  .arena .actions {
+    flex-direction: column;
+    width: 100%;
+  }
+  .arena .actions button {
+    width: 100%;
+  }
+  .player {
+    padding: 12px 10px;
+    gap: 8px;
+  }
+  .readiness {
+    font-size: 9px;
+  }
+}

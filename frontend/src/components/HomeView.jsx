@@ -38,7 +38,7 @@ export default function HomeView({ go }) {
 
             <span className={styles.choiceText}>
               <strong>Pojedynek 1v1</strong>
-              <small>Tryb w przygotowaniu</small>
+              <small>Zaproś znajomego i zagraj na żywo</small>
             </span>
 
             <span className={styles.choiceArrow}>↗</span>
